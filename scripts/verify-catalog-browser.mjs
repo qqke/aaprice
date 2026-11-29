@@ -252,6 +252,8 @@ try {
   await page.getByRole("button", { name: "取消收藏商品", exact: true }).click()
   await page.getByRole("button", { name: "收藏商品", exact: true }).waitFor()
   await page.evaluate(() => sessionStorage.setItem("aprice:location", JSON.stringify({ lat: 35.7, lng: 139.7, savedAt: Date.now() })))
+  // Let the pre-reload debounced search settle before measuring the next document.
+  await page.getByRole("option", { name: /默认门店/ }).waitFor({ state: "attached" })
   storeCalls.length = 0
   await page.reload()
   await page.getByRole("button", { name: "免费查询报价", exact: true }).first().click()
