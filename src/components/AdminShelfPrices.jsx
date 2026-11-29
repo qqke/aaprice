@@ -6,7 +6,7 @@ import ShelfStream from "@/components/ShelfStream"
 import { adminUpsertPrice, fetchProductByBarcode, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError, searchStores } from "@/lib/aprice-api.mjs"
 import { loadScanImage } from "@/lib/barcode-scanner.mjs"
 import { catalogGtin } from "@/lib/gtin.mjs"
-import { createShelfReader, makeShelfPriceImage, parseShelfList, preferredShelfPrice, productCode, recentShelfStore, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
+import { createShelfReader, makeShelfPriceImage, parseShelfList, preferredShelfPrice, productCode, recentShelfStore, shelfBatchState, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
 
 function newRow(store, code = "", price = "") {
   return { id: crypto.randomUUID(), store, code, price, product: null, member: false,
@@ -216,19 +216,11 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     } catch (error) { setStatus(friendlyApiError(error)) }
   }
 
-  const invalid = queue.some((row) => !productCode(row.code) || !validShelfPrice(row.price))
-  const identities = new Set()
-  const duplicate = queue.some((row) => {
-    const gtin = catalogGtin(productCode(row.code))
-    if (!gtin) return false
-    const key = JSON.stringify([gtin, row.store.id, row.member])
-    if (identities.has(key)) return true
-    identities.add(key)
-    return false
-  })
+  const batch = shelfBatchState(queue, busy, streaming)
 
   async function saveQueue() {
-    if (working.current || liveJobs.current.count || streaming || invalid || duplicate || !queue.length) return
+    // Refs also guard the interval before React commits the next render.
+    if (working.current || liveJobs.current.count || shelfBatchState(rows.current, busy, streaming).phase !== "ready") return
     working.current = true
     setBusy("save")
     setStatus("正在保存报价…")
@@ -342,9 +334,9 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
           {!queue.length && <tr><td colSpan={2} className="border-b py-5 text-center text-muted-foreground">选好门店后，扫码、粘贴清单或手动添加一行。</td></tr>}
         </tbody>
       </table>
-      {duplicate && <p role="alert" className="text-sm text-destructive">同一门店有重复条码和价格类型，请合并后保存。</p>}
+      {batch.hint && <p id="shelf-save-hint" role="status" className="text-sm text-muted-foreground">{batch.hint}</p>}
       {status && <p role="status" className="text-sm text-muted-foreground">{status}</p>}
-      <Button size="lg" className="w-full sm:w-auto" disabled={Boolean(busy) || recording || !queue.length || invalid || duplicate} onClick={saveQueue}><Save />{busy === "save" ? "正在保存…" : "全部保存"}</Button>
+      <Button size="lg" className="w-full sm:w-auto" data-save-state={batch.phase} data-blocking-row={batch.line} aria-describedby={batch.hint ? "shelf-save-hint" : undefined} disabled={batch.phase !== "ready"} onClick={saveQueue}><Save />{busy === "save" ? "正在保存…" : "全部保存"}</Button>
     </section>
   </div>
 }

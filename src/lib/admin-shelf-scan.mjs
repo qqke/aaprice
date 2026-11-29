@@ -139,3 +139,23 @@ export function recentShelfStore(userId, storeId) {
     return ""
   }
 }
+
+// Derived from the current queue. Never store this separately from its inputs.
+export function shelfBatchState(rows, busy, streaming) {
+  if (busy === "save") return { phase: "saving", hint: "" }
+  if (streaming) return { phase: "scanning", hint: "扫完后点「停止扫描」，再核对并保存。" }
+  if (busy) return { phase: "processing", hint: "正在处理价签，完成后即可核对。" }
+  if (!rows.length) return { phase: "empty", hint: "" }
+
+  const seen = new Set()
+  for (const [index, row] of rows.entries()) {
+    const line = index + 1
+    const code = productCode(row.code)
+    if (!code) return { phase: "invalid-code", line, hint: `请补扫或修正第 ${line} 行的商品条码。` }
+    if (!validShelfPrice(row.price)) return { phase: "invalid-price", line, hint: `请在第 ${line} 行填写 1–100,000 的整数含税价格。` }
+    const key = JSON.stringify([catalogGtin(code), row.store.id, row.member])
+    if (seen.has(key)) return { phase: "duplicate", line, hint: `第 ${line} 行与前面的条目重复，请核对门店、条码和会员价类型。` }
+    seen.add(key)
+  }
+  return { phase: "ready", hint: "" }
+}
