@@ -1,6 +1,5 @@
 import { rotateScanImage } from "./barcode-scanner.mjs"
 import { catalogGtin } from "./gtin.mjs"
-import { parseShelfPrice } from "./scan-price.mjs"
 
 export function productCode(value) {
   const input = String(value || "").normalize("NFKC").trim()
@@ -21,17 +20,27 @@ export function productCode(value) {
   }
 }
 
-export function shelfPriceChoices(text) {
+export function preferredShelfPrice(text) {
   const normalized = String(text || "").normalize("NFKC")
-  const numbers = [...normalized.matchAll(/(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{1,6})(?![\d.,])/g)]
-    .map((match) => Number(match[1].replaceAll(",", "")))
-    .filter((price) => price > 0 && price <= 100000)
-  const choices = [...new Set(numbers)]
-  const pairs = choices.filter((gross) => choices.some((net) => net >= 10 && net < gross
+  const amounts = new Set()
+  const taxed = []
+  const currency = []
+  for (const match of normalized.matchAll(/(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{1,6})(?![\d.,])/g)) {
+    const price = Number(match[1].replaceAll(",", ""))
+    const before = normalized.slice(0, match.index)
+    const after = normalized.slice(match.index + match[0].length)
+    if (price < 1 || price > 100000 || /^\s*(?:%|mg|kg|ml|g\b|錠|粒|個|枚|本入)/i.test(after)) continue
+    amounts.add(price)
+    if (/税\s*込(?:み|価格)?[ \t:¥(]*$/.test(before) || /^[ \t]*(?:円[ \t]*)?\([ \t]*税\s*込/.test(after)) taxed.push(price)
+    if (/¥[ \t]*$/.test(before) || /^[ \t]*円/.test(after)) currency.push(price)
+  }
+  if (taxed.length) return String(Math.max(...taxed))
+  const numbers = [...amounts]
+  const pairs = numbers.filter((gross) => numbers.some((net) => net >= 10 && net < gross
     && [1.08, 1.1].some((rate) => Math.abs(net * rate - gross) < 1)))
-  const marked = parseShelfPrice(normalized)
-  const price = marked.price || (pairs.length === 1 ? String(pairs[0]) : "")
-  return { price, choices: [...new Set([Number(price), ...choices])].filter(Boolean).slice(0, 8) }
+  if (pairs.length) return String(Math.max(...pairs))
+  if (currency.length) return String(Math.max(...currency))
+  return numbers.length ? String(Math.max(...numbers)) : ""
 }
 
 export function classifyShelfCodes(values) {

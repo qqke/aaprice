@@ -6,10 +6,10 @@ import ShelfStream from "@/components/ShelfStream"
 import { adminUpsertPrice, fetchProductByBarcode, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError, searchStores } from "@/lib/aprice-api.mjs"
 import { loadScanImage } from "@/lib/barcode-scanner.mjs"
 import { catalogGtin } from "@/lib/gtin.mjs"
-import { createShelfReader, makeShelfPriceImage, parseShelfList, productCode, recentShelfStore, shelfPriceChoices, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
+import { createShelfReader, makeShelfPriceImage, parseShelfList, preferredShelfPrice, productCode, recentShelfStore, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
 
 function newRow(store, code = "", price = "") {
-  return { id: crypto.randomUUID(), store, code, price, choices: [], product: null, member: false,
+  return { id: crypto.randomUUID(), store, code, price, product: null, member: false,
     priceEdited: Boolean(price), attempted: false, error: "", lookupMessage: "", collectedAt: new Date().toISOString() }
 }
 
@@ -111,15 +111,15 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     }
     const worker = await workerRef.current
     const result = await worker.recognize(canvas)
-    return shelfPriceChoices(result.data.text)
+    return preferredShelfPrice(result.data.text)
   }
 
   async function fillPrice(id, canvas) {
     try {
-      const result = await readPrice(canvas)
+      const price = await readPrice(canvas)
       changeRows((items) => items.map((row) => row.id === id
-        ? { ...row, choices: result.choices, price: row.priceEdited ? row.price : result.price || row.price } : row))
-      return result.price ? "已填入建议价，请核对。" : "请在价格列选择候选金额或手填。"
+        ? { ...row, price: row.priceEdited ? row.price : price || row.price, priceMessage: "" } : row))
+      return price ? "请核对本行含税价格，可直接修改。" : "未识别到金额，请在本行填写含税价格。"
     } catch {
       updateRow(id, { priceMessage: "OCR 暂不可用，请手填价格。" })
       return "OCR 暂不可用，请在价格列手填。"
@@ -320,9 +320,6 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
               </td>
               <td className="px-1 pt-3 sm:px-2">
                 <Input aria-label={"第 " + (index + 1) + " 行价格"} inputMode="numeric" className="min-h-11 w-full px-2 text-base font-semibold tabular-nums" value={row.price} placeholder="输入含税价" disabled={busy === "save"} onChange={(event) => editPrice(row.id, event.target.value)} />
-                {row.choices.length > 0 && <div className="mt-1 flex flex-wrap gap-1" aria-label="候选价格">
-                  {row.choices.map((amount) => <Button key={amount} size="sm" className="min-h-9 px-2" variant={row.price === String(amount) ? "default" : "outline"} aria-pressed={row.price === String(amount)} disabled={busy === "save"} onClick={() => editPrice(row.id, String(amount))}>¥{amount.toLocaleString("ja-JP")}</Button>)}
-                </div>}
                 {row.price && !validShelfPrice(row.price) && <p className="text-xs text-destructive">请输入 1–100,000 的整数</p>}
                 {!row.price && row.priceMessage && <p className="text-xs text-muted-foreground">{row.priceMessage}</p>}
               </td>
