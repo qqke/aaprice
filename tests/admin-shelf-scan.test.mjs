@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { productCode, shelfPriceChoices } from "../src/lib/admin-shelf-scan.mjs"
+import { classifyShelfCodes, createShelfReader, parseShelfList, productCode, shelfPriceChoices } from "../src/lib/admin-shelf-scan.mjs"
 
 test("uses JAN from supported QR payloads without following the URL", () => {
   assert.equal(productCode("４９０１２３４５６７８９４"), "4901234567894")
@@ -8,6 +8,41 @@ test("uses JAN from supported QR payloads without following the URL", () => {
   assert.equal(productCode("https://id.example/01/04901234567894"), "04901234567894")
   assert.equal(productCode("https://example.test/item123?category=4901234567894"), "")
   assert.equal(productCode("javascript:alert(4901234567894)"), "")
+})
+
+test("reads GS1 qualifiers, labelled JAN and mixed-case QR fields", () => {
+  for (const raw of ["(01)04901234567894(10)LOT", "]C1010490123456789410LOT", "https://id.example/01/04901234567894/10/LOT"]) {
+    assert.equal(productCode(raw), "04901234567894")
+  }
+  assert.equal(productCode("JAN: 4901234567894"), "4901234567894")
+  assert.equal(productCode("https://example.test/?JAN_CODE=4901234567894"), "4901234567894")
+  assert.match(classifyShelfCodes(["ESL-A15"]).message, /商品码|商品条码|JAN/)
+  assert.match(classifyShelfCodes([]).message, /清晰|读到|识别|条码/)
+  assert.match(classifyShelfCodes(["4901234567894", "4987188161027"]).message, /多个/)
+  assert.equal(classifyShelfCodes(["4901234567894", "04901234567894"]).code, "04901234567894")
+})
+
+test("uses the phone's available formats even if a different format is unsupported", async () => {
+  const original = globalThis.BarcodeDetector
+  try {
+    globalThis.BarcodeDetector = class {
+      static async getSupportedFormats() { return ["qr_code", "ean_13"] }
+      constructor({ formats }) { assert.deepEqual(formats.sort(), ["ean_13", "qr_code"]) }
+      async detect() { return [{ rawValue: "4901234567894" }] }
+    }
+    const read = await createShelfReader()
+    assert.equal((await read({})).code, "4901234567894")
+  } finally {
+    if (original) globalThis.BarcodeDetector = original
+    else delete globalThis.BarcodeDetector
+  }
+})
+
+test("accepts pasted spreadsheet rows and identifies malformed rows before importing", () => {
+  assert.deepEqual(parseShelfList("4901234567894\t3,456\n\n４９８７１８８１６１０２７, ￥１０８０"), [
+    { code: "4901234567894", price: "3456" }, { code: "4987188161027", price: "1080" },
+  ])
+  assert.throws(() => parseShelfList("4901234567894 3456\n4901234567894 -10"), /第 2 行/)
 })
 
 test("suggests the unique tax-inclusive pair despite pack-size text and leaves ambiguous prices for review", () => {

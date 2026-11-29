@@ -1,33 +1,52 @@
-import { useEffect, useRef, useState } from "react"
-import { Camera, Image, Save } from "lucide-react"
+import { Fragment, useEffect, useRef, useState } from "react"
+import { Camera, Image, Plus, Save, ScanLine } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import ShelfStream from "@/components/ShelfStream"
 import { adminUpsertPrice, fetchProductByBarcode, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError, searchStores } from "@/lib/aprice-api.mjs"
 import { loadScanImage } from "@/lib/barcode-scanner.mjs"
-import { makeShelfPriceImage, productCode, recentShelfStore, scanShelfCode, shelfPriceChoices } from "@/lib/admin-shelf-scan.mjs"
+import { catalogGtin } from "@/lib/gtin.mjs"
+import { createShelfReader, makeShelfPriceImage, parseShelfList, productCode, recentShelfStore, shelfPriceChoices, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
 
-const validPrice = (value) => /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 100000
-const selectClass = "min-h-11 w-full rounded-lg border bg-background px-3 text-base"
+function newRow(store, code = "", price = "") {
+  return { id: crypto.randomUUID(), store, code, price, choices: [], product: null, member: false,
+    priceEdited: Boolean(price), attempted: false, error: "", lookupMessage: "", collectedAt: new Date().toISOString() }
+}
 
-export default function AdminShelfPrices({ userId, onSaved }) {
+function sameQuote(a, b) {
+  const identity = catalogGtin(productCode(a.code))
+  return identity && identity === catalogGtin(productCode(b.code)) && a.store.id === b.store.id && a.member === b.member
+}
+
+export default function AdminShelfPrices({ userId, visible, onSaved }) {
   const [storeId, setStoreId] = useState(() => recentShelfStore(userId))
   const [rememberedStore, setRememberedStore] = useState(null)
   const [stores, setStores] = useState([])
   const [query, setQuery] = useState("")
   const [storeStatus, setStoreStatus] = useState("")
-  const [code, setCode] = useState("")
-  const [product, setProduct] = useState(null)
-  const [price, setPrice] = useState("")
-  const [choices, setChoices] = useState([])
-  const [member, setMember] = useState(false)
   const [queue, setQueue] = useState([])
+  const rows = useRef([])
   const [busy, setBusy] = useState("")
   const [status, setStatus] = useState("")
+  const [streaming, setStreaming] = useState(false)
+  const [paste, setPaste] = useState("")
   const active = useRef(true)
   const workerRef = useRef(null)
   const cameraInput = useRef(null)
   const galleryInput = useRef(null)
-  const photoMode = useRef("both")
+  const photoTarget = useRef({})
+  const working = useRef(false)
+  const liveJobs = useRef({ count: 0, tail: Promise.resolve() })
+  useEffect(() => { if (!visible) setStreaming(false) }, [visible])
+
+  function changeRows(transform) {
+    if (!active.current) return
+    rows.current = transform(rows.current)
+    setQueue(rows.current)
+  }
+  function updateRow(id, changes) {
+    changeRows((items) => items.map((row) => row.id === id ? { ...row, ...changes } : row))
+  }
 
   useEffect(() => {
     active.current = true
@@ -71,159 +90,186 @@ export default function AdminShelfPrices({ userId, onSaved }) {
     || (rememberedStore?.id === storeId ? rememberedStore : null)
   const storeOptions = selectedStore && !stores.some(({ id }) => id === storeId) ? [selectedStore, ...stores] : stores
 
-  async function lookup(value) {
-    const jan = productCode(value)
-    if (!jan) throw new Error("请输入 8 位或 12–14 位商品条码，或包含 JAN 的二维码内容。")
-    const result = await fetchProductByBarcode(jan)
-    if (active.current) {
-      setCode(jan)
-      setProduct(result)
-    }
-    if (!result) throw new Error(`商品库未找到 ${jan}。请核对价签或扫商品包装上的 JAN 条码。`)
-  }
 
-  async function findProduct(event) {
-    event.preventDefault()
-    if (busy) return
-    setBusy("lookup")
-    setStatus("正在查找商品…")
+  async function identify(id, raw) {
+    const code = productCode(raw)
+    if (!code) return
+    let product, message = ""
     try {
-      await lookup(code)
-      if (active.current) setStatus("已匹配商品，请核对含税价格。")
-    } catch (error) {
-      if (active.current) setStatus(friendlyApiError(error))
-    } finally {
-      if (active.current) setBusy("")
-    }
+      product = await fetchProductByBarcode(code)
+      if (!product) message = "已读到条码，商品库无匹配。请核对或补扫包装 JAN。"
+    } catch (error) { message = friendlyApiError(error) }
+    changeRows((items) => items.map((r) => r.id === id && productCode(r.code) === code
+      ? { ...r, product, lookupMessage: message } : r))
   }
 
-  async function readPrice(image) {
+  async function readPrice(canvas) {
     if (!workerRef.current) {
       const loading = import("@/lib/admin-shelf-ocr.mjs").then(({ createShelfPriceWorker }) => createShelfPriceWorker())
       workerRef.current = loading
       loading.catch(() => { if (workerRef.current === loading) workerRef.current = null })
     }
     const worker = await workerRef.current
-    if (!active.current) return { price: "", choices: [] }
-    const canvas = makeShelfPriceImage(image)
-    try {
-      const { data } = await worker.recognize(canvas)
-      return shelfPriceChoices(data.text)
-    } finally {
-      canvas.width = canvas.height = 0
-    }
+    const result = await worker.recognize(canvas)
+    return shelfPriceChoices(result.data.text)
   }
 
-  function openPhoto(input, mode) {
-    photoMode.current = mode
+  async function fillPrice(id, canvas) {
+    try {
+      const result = await readPrice(canvas)
+      changeRows((items) => items.map((row) => row.id === id
+        ? { ...row, choices: result.choices, price: row.priceEdited ? row.price : result.price || row.price } : row))
+      return result.price ? "已填入建议价，请核对。" : "请在价格列选择候选金额或手填。"
+    } catch {
+      updateRow(id, { priceMessage: "OCR 暂不可用，请手填价格。" })
+      return "OCR 暂不可用，请在价格列手填。"
+    } finally { canvas.width = canvas.height = 0 }
+  }
+
+  async function capture(code, image) {
+    const row = newRow(selectedStore, code)
+    if (code && rows.current.some((existing) => sameQuote(existing, row))) return "此条码已在列表中，请移到下一张价签。"
+    changeRows((items) => [...items, row])
+    const [, feedback] = await Promise.all([identify(row.id, code), fillPrice(row.id, makeShelfPriceImage(image))])
+    return (code || "新行") + " · " + feedback
+  }
+
+  function captureLive(code, image) {
+    const row = newRow(selectedStore, code)
+    if (rows.current.some((existing) => sameQuote(existing, row))) {
+      return { accepted: true, message: "此条码已在列表中，请移到下一张价签。" }
+    }
+    // Retain only a few small price frames while one OCR worker processes them in order.
+    const jobs = liveJobs.current
+    if (jobs.count >= 3) return { accepted: false, message: "前几张正在识别，请将当前价签留在框内。" }
+    const frame = makeShelfPriceImage(image)
+    jobs.count++
+    setBusy("scan")
+    changeRows((items) => [...items, row])
+    const lookup = identify(row.id, code)
+    jobs.tail = jobs.tail.then(async () => {
+      if (active.current) await fillPrice(row.id, frame)
+      else frame.width = frame.height = 0
+      await lookup
+    }).finally(() => {
+      jobs.count--
+      if (active.current && !jobs.count) setBusy("")
+    })
+    return { accepted: true, message: code + " 已加入列表，可以扫下一张。" }
+  }
+
+  function openPhoto(input, id = "", mode = "both") {
+    photoTarget.current = { id, mode }
     input.current.click()
   }
 
   async function scanPhoto(event) {
     const file = event.target.files?.[0]
     event.target.value = ""
-    if (!file || busy) return
-    const mode = photoMode.current
-    if (mode !== "price") {
-      setCode("")
-      setProduct(null)
-    }
-    if (mode !== "code") {
-      setPrice("")
-      setChoices([])
-    }
-    setBusy("photo")
-    setStatus(mode === "both" ? "正在识别条码和价格…" : mode === "price" ? "正在识别价格…" : "正在识别商品码…")
+    if (!file || !selectedStore || working.current) return
+    const { id, mode = "both" } = photoTarget.current
+    working.current = true
+    setBusy("scan")
+    setStatus("正在识别价签…")
     let image
     try {
       image = await loadScanImage(file)
       if (!active.current) return
-      const [codeResult, priceResult] = await Promise.allSettled([
-        mode === "price" ? null : (async () => {
-          const jan = await scanShelfCode(image)
-          if (!active.current) return
-          if (!jan) throw new Error("未识别到可用商品码，请补扫包装条码或手输 JAN。")
-          await lookup(jan)
-        })(),
-        mode === "code" ? null : readPrice(image),
-      ])
-      if (!active.current) return
-      const messages = []
-      if (codeResult.status === "rejected") messages.push(friendlyApiError(codeResult.reason))
-      if (priceResult.status === "fulfilled" && priceResult.value) {
-        setPrice(priceResult.value.price)
-        setChoices(priceResult.value.choices)
-        if (!priceResult.value.price) messages.push("请从候选中选择含税价，或手动填写。")
-      } else if (priceResult.status === "rejected") {
-        messages.push("OCR 暂不可用，请手动填写含税价。")
+      if (mode === "price") {
+        setStatus(await fillPrice(id, makeShelfPriceImage(image)))
+        return
       }
-      setStatus(messages.join(" ") || "请核对商品和含税价，再加入待保存列表。")
-    } catch (error) {
-      if (active.current) setStatus(friendlyApiError(error))
-    } finally {
+      const read = await createShelfReader()
+      const result = await read(image)
+      if (!active.current) return
+      if (mode === "code") {
+        if (result.code) {
+          updateRow(id, { code: result.code, product: null, lookupMessage: "" })
+          await identify(id, result.code)
+        }
+        setStatus(result.message || "已更新该行条码。")
+      } else {
+        const feedback = await capture(result.code, image)
+        setStatus([result.message, feedback].filter(Boolean).join(" "))
+      }
+    } catch (error) { if (active.current) setStatus(friendlyApiError(error)) }
+    finally {
       if (image) image.width = image.height = 0
+      working.current = false
       if (active.current) setBusy("")
     }
   }
 
-  function addToQueue() {
-    if (!selectedStore || !product || !validPrice(price)) return
-    const entry = { id: crypto.randomUUID(), product, store: selectedStore, price, member, collectedAt: new Date().toISOString() }
-    setQueue((items) => {
-      const previous = items.find((item) => item.product.id === product.id && item.store.id === selectedStore.id && item.member === member)
-      return previous ? items.map((item) => item === previous ? { ...previous, price } : item) : [...items, entry]
-    })
-    setCode("")
-    setProduct(null)
-    setPrice("")
-    setChoices([])
-    setMember(false)
-    setStatus("已加入待保存列表，可以继续拍下一件。")
+  function importList() {
+    try {
+      const entries = parseShelfList(paste)
+      const next = [...rows.current]
+      for (const { code, price } of entries) {
+        const entry = newRow(selectedStore, code, price)
+        const index = next.findIndex((row) => sameQuote(row, entry))
+        if (index >= 0) next[index] = { ...next[index], price, priceEdited: true }
+        else next.push(entry)
+      }
+      changeRows(() => next)
+      setPaste("")
+      setStatus("已读入 " + entries.length + " 行，请核对列表。")
+    } catch (error) { setStatus(friendlyApiError(error)) }
   }
 
+  const invalid = queue.some((row) => !productCode(row.code) || !validShelfPrice(row.price))
+  const identities = new Set()
+  const duplicate = queue.some((row) => {
+    const gtin = catalogGtin(productCode(row.code))
+    if (!gtin) return false
+    const key = JSON.stringify([gtin, row.store.id, row.member])
+    if (identities.has(key)) return true
+    identities.add(key)
+    return false
+  })
+
   async function saveQueue() {
-    if (busy || !queue.length || queue.some((item) => !validPrice(item.price))) return
+    if (working.current || liveJobs.current.count || streaming || invalid || duplicate || !queue.length) return
+    working.current = true
     setBusy("save")
-    setStatus(`正在保存 ${queue.length} 条报价…`)
+    setStatus("正在保存报价…")
     const saved = new Set()
-    const failures = new Map()
-    for (const item of queue) {
+    for (const row of rows.current) {
       try {
-        const payload = {
-          product_id: item.product.id, store_id: item.store.id, price_yen: Number(item.price),
-          is_member_price: item.member, source: "manual", note: "价签快速录入",
-          collected_at: item.collectedAt,
-        }
-        // A lost response may mean the write succeeded. Check before sending it again.
-        const previous = item.error ? await findAdminPriceSnapshot(payload) : null
+        const product = row.product || await fetchProductByBarcode(productCode(row.code))
+        if (!product) throw new Error("商品库无匹配，请核对条码或先在商品库登记。")
+        const payload = { product_id: product.id, store_id: row.store.id, price_yen: Number(row.price),
+          is_member_price: row.member, source: "manual", note: "价签快速录入", collected_at: row.collectedAt }
+        const previous = row.attempted ? await findAdminPriceSnapshot(payload) : null
         if (previous?.price_yen !== payload.price_yen) {
+          updateRow(row.id, { attempted: true, product })
           await adminUpsertPrice(previous ? { ...payload, id: previous.id } : payload)
         }
-        saved.add(item.id)
-        recentShelfStore(userId, item.store.id)
-      } catch (error) {
-        failures.set(item.id, friendlyApiError(error))
-      }
+        saved.add(row.id)
+        recentShelfStore(userId, row.store.id)
+      } catch (error) { updateRow(row.id, { error: friendlyApiError(error) }) }
     }
+    changeRows((items) => items.filter((row) => !saved.has(row.id)))
+    working.current = false
     if (active.current) {
-      setQueue((items) => items.filter((item) => !saved.has(item.id)).map((item) => ({ ...item, error: failures.get(item.id) })))
-      setStatus(`已保存 ${saved.size} 条。${failures.size ? ` ${failures.size} 条失败，仍在列表中，可以重试。` : ""}`)
       setBusy("")
+      setStatus("已保存 " + saved.size + " 条。" + (rows.current.length ? " 未保存的行已保留，可核对后重试。" : ""))
       if (saved.size) onSaved()
     }
   }
 
-  return (
-    <div className="grid gap-6 lg:grid-cols-2">
-      <section className="space-y-4 rounded-2xl border bg-card p-4 sm:p-6">
-        <h2 className="text-xl font-semibold">价签快速录价</h2>
-        <label className="block space-y-1 text-sm font-medium">
-          <span>搜索门店</span>
-          <Input className="min-h-11 text-base" type="search" value={query} disabled={Boolean(busy)} onChange={(event) => setQuery(event.target.value)} placeholder="店名、城市或地址" />
+  const recording = streaming && visible
+  const canCapture = Boolean(selectedStore) && !busy && !recording
+  function editPrice(id, value) { updateRow(id, { price: value, priceEdited: true, error: "" }) }
+
+  return <div className="mx-auto max-w-4xl space-y-5">
+    <section className="space-y-4 rounded-2xl border bg-card p-4 sm:p-6">
+      <h2 className="text-xl font-semibold">价签快速录价</h2>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="space-y-1 text-sm font-medium"><span>搜索门店</span>
+          <Input type="search" className="min-h-11 text-base" value={query} disabled={Boolean(busy) || recording} placeholder="店名、城市或地址" onChange={(event) => setQuery(event.target.value)} />
         </label>
-        <label className="block space-y-1 text-sm font-medium">
-          <span>录价门店</span>
-          <select className={selectClass} value={selectedStore?.id || ""} disabled={Boolean(busy)} onChange={(event) => {
+        <label className="space-y-1 text-sm font-medium"><span>录价门店</span>
+          <select className="min-h-11 w-full rounded-lg border bg-background px-3 text-base" value={selectedStore?.id || ""} disabled={Boolean(busy) || recording} onChange={(event) => {
             const store = stores.find(({ id }) => id === event.target.value)
             setStoreId(event.target.value)
             if (store) setRememberedStore(store)
@@ -232,66 +278,76 @@ export default function AdminShelfPrices({ userId, onSaved }) {
             {storeOptions.map((store) => <option key={store.id} value={store.id}>{[store.name, store.city || store.pref, store.address].filter(Boolean).join(" · ")}</option>)}
           </select>
         </label>
-        {storeStatus && <p className="text-xs text-muted-foreground" role="status">{storeStatus}</p>}
-        <div className="space-y-2 border-t pt-4">
-          <p className="text-sm text-muted-foreground">每张只拍一件商品的价签，把条码或二维码和价格拍清楚。</p>
-          <input type="file" accept="image/*" capture="environment" hidden ref={cameraInput} onChange={scanPhoto} />
-          <input type="file" accept="image/*" hidden ref={galleryInput} onChange={scanPhoto} />
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" size="lg" disabled={Boolean(busy)} onClick={() => openPhoto(cameraInput, "both")}><Camera />拍价签</Button>
-            <Button type="button" size="lg" variant="outline" disabled={Boolean(busy)} onClick={() => openPhoto(galleryInput, "both")}><Image />选照片</Button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="ghost" disabled={Boolean(busy)} onClick={() => openPhoto(cameraInput, "code")}>补扫商品码</Button>
-            <Button type="button" variant="ghost" disabled={Boolean(busy)} onClick={() => openPhoto(cameraInput, "price")}>只拍价格</Button>
-          </div>
-        </div>
-        <form className="space-y-1" onSubmit={findProduct}>
-          <label className="text-sm font-medium" htmlFor="admin-shelf-code">商品条码</label>
-          <div className="flex gap-2">
-            <Input id="admin-shelf-code" className="min-h-11 text-base" inputMode="numeric" value={code} disabled={Boolean(busy)} onChange={(event) => {
-              setCode(event.target.value)
-              setProduct(null)
-            }} placeholder="手动输入 JAN" />
-            <Button type="submit" size="lg" variant="outline" disabled={!code.trim() || Boolean(busy)}>查商品</Button>
-          </div>
-          {product && <p className="break-words text-sm font-medium">{product.name} {product.pack || ""}</p>}
-        </form>
-        <label className="block space-y-1 text-sm font-medium">
-          <span>含税价格（日元）</span>
-          <Input className="min-h-11 text-base" inputMode="numeric" value={price} disabled={Boolean(busy)} onChange={(event) => setPrice(event.target.value)} placeholder="核对价签上的含税金额" />
-        </label>
-        {choices.length > 0 && <div className="flex flex-wrap gap-2" aria-label="识别到的金额">
-          {choices.map((choice) => <Button key={choice} type="button" variant="outline" aria-pressed={String(choice) === price} disabled={Boolean(busy)} onClick={() => setPrice(String(choice))}>¥{choice.toLocaleString("ja-JP")}</Button>)}
-        </div>}
-        <label className="flex min-h-11 items-center gap-2 text-sm">
-          <input type="checkbox" checked={member} disabled={Boolean(busy)} onChange={(event) => setMember(event.target.checked)} />会员价
-        </label>
-        <Button type="button" size="lg" disabled={Boolean(busy) || !selectedStore || !product || !validPrice(price)} onClick={addToQueue}>确认并加入列表</Button>
-        <p className="min-h-5 text-sm text-muted-foreground" role="status">{status}</p>
-      </section>
+      </div>
+      {storeStatus && <p className="text-xs text-muted-foreground" role="status">{storeStatus}</p>}
+      <input type="file" accept="image/*" capture="environment" hidden ref={cameraInput} onChange={scanPhoto} />
+      <input type="file" accept="image/*" hidden ref={galleryInput} onChange={scanPhoto} />
+      <div className="flex flex-wrap gap-2">
+        {recording
+          ? <Button size="lg" onClick={() => { setStreaming(false); setStatus("已停止扫描，可以核对并保存。") }}>停止扫描</Button>
+          : <Button size="lg" disabled={!canCapture} onClick={() => { setStatus(""); setStreaming(true) }}><ScanLine />连续扫描</Button>}
+        <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput)}><Camera />拍价签</Button>
+        <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(galleryInput)}><Image />选照片</Button>
+      </div>
+      {recording && <ShelfStream onCapture={captureLive} onStop={(message) => { setStreaming(false); setStatus(message) }} />}
+    </section>
 
-      <section className="min-w-0 rounded-2xl border bg-card p-4 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-xl font-semibold">待保存报价（{queue.length}）</h2>
-          <Button type="button" size="lg" disabled={Boolean(busy) || !queue.length || queue.some((item) => !validPrice(item.price))} onClick={saveQueue}><Save />全部保存</Button>
-        </div>
-        {queue.length ? <ul className="mt-4 divide-y border-y">
-          {queue.map((item) => <li key={item.id} className="space-y-2 py-3">
-            <p className="break-words text-sm font-medium">{item.product.name}</p>
-            <p className="break-words text-xs text-muted-foreground">{item.store.name} · {item.store.address || item.store.city} {item.member ? "· 会员价" : ""}</p>
-            <div className="flex items-center gap-2">
-              <Input className="min-h-11 w-32 text-base" inputMode="numeric" aria-label={`${item.product.name}的含税价格`} aria-invalid={!validPrice(item.price)} value={item.price} disabled={Boolean(busy)} onChange={(event) => {
-                const value = event.target.value
-                setQueue((items) => items.map((row) => row.id === item.id ? { ...row, price: value } : row))
-              }} />
-              <Button type="button" variant="ghost" disabled={Boolean(busy)} onClick={() => setQueue((items) => items.filter(({ id }) => id !== item.id))}>移除</Button>
-            </div>
-            {!validPrice(item.price) && <p className="text-sm text-destructive">请输入 1–100,000 的整数日元价格。</p>}
-            {item.error && <p className="text-sm text-destructive">{item.error}</p>}
-          </li>)}
-        </ul> : <p className="mt-4 text-sm text-muted-foreground">确认一件商品后，它会出现在这里。</p>}
-      </section>
-    </div>
-  )
+    <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xl font-semibold">批量录入 <span className="text-sm text-muted-foreground">{queue.length} 行</span></h2>
+        <Button variant="outline" disabled={!canCapture} onClick={() => changeRows((items) => [...items, newRow(selectedStore)])}><Plus />添加一行</Button>
+      </div>
+      <details className="rounded-lg border px-3 text-sm">
+        <summary className="cursor-pointer py-3 font-medium">粘贴条码和价格</summary>
+        <label className="block space-y-1"><span>每行填写一件，条码和价格用空格、Tab 或逗号分隔。</span>
+          <textarea className="min-h-20 w-full rounded-lg border bg-background p-2 font-mono text-base" aria-label="条码和价格清单" placeholder="4901234567894 3456" value={paste} disabled={Boolean(busy)} onChange={(event) => setPaste(event.target.value)} />
+        </label>
+        <Button className="my-2" disabled={!paste.trim() || !canCapture} onClick={importList}>加入列表</Button>
+      </details>
+      <table className="w-full table-fixed border-collapse text-left text-sm">
+        <thead className="border-y bg-muted/50"><tr>
+          <th scope="col" className="w-[54%] px-1 py-2 sm:px-2">商品条码</th>
+          <th scope="col" className="px-1 py-2 sm:px-2">含税价格（日元）</th>
+        </tr></thead>
+        <tbody>
+          {queue.map((row, index) => <Fragment key={row.id}>
+            <tr className="align-top">
+              <td className="px-1 pt-3 sm:px-2">
+                <Input aria-label={"第 " + (index + 1) + " 行条码"} inputMode="numeric" className="min-h-11 min-w-0 px-2 font-mono text-base" value={row.code} placeholder="商品条码" disabled={Boolean(busy) || row.attempted}
+                  onChange={(event) => updateRow(row.id, { code: event.target.value, product: null, lookupMessage: "", error: "" })}
+                  onBlur={() => { if (!row.product && !row.attempted && productCode(row.code)) void identify(row.id, row.code) }} />
+                <span className="mt-1 block break-words text-xs text-muted-foreground">{row.product?.name || row.lookupMessage || (!productCode(row.code) ? "请补扫或输入商品条码" : "")}</span>
+              </td>
+              <td className="px-1 pt-3 sm:px-2">
+                <Input aria-label={"第 " + (index + 1) + " 行价格"} inputMode="numeric" className="min-h-11 w-full px-2 text-base font-semibold tabular-nums" value={row.price} placeholder="输入含税价" disabled={busy === "save"} onChange={(event) => editPrice(row.id, event.target.value)} />
+                {row.choices.length > 0 && <div className="mt-1 flex flex-wrap gap-1" aria-label="候选价格">
+                  {row.choices.map((amount) => <Button key={amount} size="sm" className="min-h-9 px-2" variant={row.price === String(amount) ? "default" : "outline"} aria-pressed={row.price === String(amount)} disabled={busy === "save"} onClick={() => editPrice(row.id, String(amount))}>¥{amount.toLocaleString("ja-JP")}</Button>)}
+                </div>}
+                {row.price && !validShelfPrice(row.price) && <p className="text-xs text-destructive">请输入 1–100,000 的整数</p>}
+                {!row.price && row.priceMessage && <p className="text-xs text-muted-foreground">{row.priceMessage}</p>}
+              </td>
+            </tr>
+            <tr className="border-b"><td colSpan={2} className="px-1 pb-2 sm:px-2">
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted-foreground">
+                <span>{row.store.name}{row.member ? " · 会员价" : ""}</span>
+                <details><summary className="cursor-pointer py-2">行操作</summary>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <label className="flex min-h-10 items-center gap-1"><input type="checkbox" checked={row.member} disabled={Boolean(busy) || row.attempted} onChange={(event) => updateRow(row.id, { member: event.target.checked })} />会员价</label>
+                    <Button size="sm" variant="ghost" disabled={!canCapture || row.attempted} onClick={() => openPhoto(cameraInput, row.id, "code")}>补扫条码</Button>
+                    <Button size="sm" variant="ghost" disabled={!canCapture} onClick={() => openPhoto(cameraInput, row.id, "price")}>只拍价格</Button>
+                    <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => changeRows((items) => items.filter(({ id }) => id !== row.id))}>移除</Button>
+                  </div>
+                </details>
+              </div>
+              {row.error && <p className="text-sm text-destructive">{row.error}</p>}
+            </td></tr>
+          </Fragment>)}
+          {!queue.length && <tr><td colSpan={2} className="border-b py-5 text-center text-muted-foreground">选好门店后，扫码、粘贴清单或手动添加一行。</td></tr>}
+        </tbody>
+      </table>
+      {duplicate && <p role="alert" className="text-sm text-destructive">同一门店有重复条码和价格类型，请合并后保存。</p>}
+      {status && <p role="status" className="text-sm text-muted-foreground">{status}</p>}
+      <Button size="lg" className="w-full sm:w-auto" disabled={Boolean(busy) || recording || !queue.length || invalid || duplicate} onClick={saveQueue}><Save />{busy === "save" ? "正在保存…" : "全部保存"}</Button>
+    </section>
+  </div>
 }

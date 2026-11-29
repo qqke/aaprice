@@ -382,7 +382,7 @@ export default function AdminApp() {
         {tab !== "shelf" && <div className="mt-8 grid grid-cols-2 gap-x-6 gap-y-5 border-b pb-8 lg:grid-cols-5" aria-label="运营待办概览">{operations.map(([label, value, target]) => <button type="button" key={label} onClick={() => setTab(target)} className="min-h-16 border-t pt-3 text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><span className="block text-xs text-muted-foreground">{label}</span><span className="mt-1 block font-mono text-2xl font-semibold">{value}</span></button>)}</div>}
 
         {shelfPricesOpened && <div id="admin-panel-shelf" role="tabpanel" aria-labelledby="admin-tab-shelf" hidden={tab !== "shelf"} className="mt-6">
-          <AdminShelfPrices key={session.user.id} userId={session.user.id} onSaved={() => fetchRecentPrices(100).then(setPrices).catch((error) => setStatus(friendlyApiError(error)))} />
+          <AdminShelfPrices key={session.user.id} userId={session.user.id} visible={tab === "shelf"} onSaved={() => fetchRecentPrices(100).then(setPrices).catch((error) => setStatus(friendlyApiError(error)))} />
         </div>}
 
         {tab === "review" && <motion.div id="admin-panel-review" role="tabpanel" aria-labelledby="admin-tab-review" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="mt-10 grid gap-12 lg:grid-cols-2">

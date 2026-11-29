@@ -1,15 +1,20 @@
-import { createBarcodeScanner, rotateScanImage } from "./barcode-scanner.mjs"
+import { rotateScanImage } from "./barcode-scanner.mjs"
 import { catalogGtin } from "./gtin.mjs"
 import { parseShelfPrice } from "./scan-price.mjs"
 
 export function productCode(value) {
   const input = String(value || "").normalize("NFKC").trim()
   if (catalogGtin(input)) return input
+  const gs1 = input.replace(/^\](?:C1|d2|Q3)/, "").match(/^(?:\(01\)|01)(\d{14})(?:$|\(|\x1d|\d{2})/)
+  if (gs1) return gs1[1]
+  const labelled = input.match(/^(?:JAN|EAN|GTIN|barcode)\s*[:=]\s*(\d{8}|\d{12,14})$/i)
+  if (labelled) return labelled[1]
   try {
     const url = new URL(input)
     if (!["https:", "http:"].includes(url.protocol)) return ""
-    const code = url.searchParams.get("jan") || url.searchParams.get("gtin") || url.searchParams.get("barcode")
-      || url.pathname.match(/\/(?:01\/)?(\d{8}|\d{12,14})\/?$/)?.[1]
+    const code = url.pathname.match(/\/01\/(\d{14})(?:\/|$)/)?.[1]
+      || [...url.searchParams].find(([key, val]) => /^(jan|jan_code|gtin|ean|barcode)$/i.test(key) && catalogGtin(val))?.[1]
+      || url.pathname.match(/\/(\d{8}|\d{12,14})\/?$/)?.[1]
     return code && catalogGtin(code) ? code : ""
   } catch {
     return ""
@@ -29,26 +34,81 @@ export function shelfPriceChoices(text) {
   return { price, choices: [...new Set([Number(price), ...choices])].filter(Boolean).slice(0, 8) }
 }
 
-export async function scanShelfCode(canvas) {
-  const [linear, { BrowserQRCodeReader }] = await Promise.all([createBarcodeScanner(), import("@zxing/browser")])
-  const qr = new BrowserQRCodeReader()
-  const codes = (await linear.detect(canvas)).map(({ rawValue }) => productCode(rawValue))
-  if (!codes.some(Boolean)) {
-    const rotated = rotateScanImage(canvas)
-    try {
-      codes.push(...(await linear.detect(rotated)).map(({ rawValue }) => productCode(rawValue)))
-    } finally {
-      rotated.width = rotated.height = 0
-    }
+export function classifyShelfCodes(values) {
+  const matches = new Map()
+  for (const value of values) {
+    const code = productCode(value)
+    if (code) matches.set(catalogGtin(code), code)
   }
+  if (matches.size === 1) return { code: [...matches.values()][0], message: "" }
+  if (matches.size > 1) return { code: "", message: "框内有多个商品码，请只对准一张价签。" }
+  return { code: "", message: values.length
+    ? `已读到「${String(values[0]).slice(0, 48)}」，其中没有可用的商品 JAN。请扫包装上的条码。`
+    : "尚未读到条码。请靠近一张价签，让黑白条完整入框并等待对焦。" }
+}
+
+function decodeCanvas(reader, canvas) {
   try {
-    codes.push(productCode(qr.decodeFromCanvas(canvas).getText()))
+    return reader.decodeFromCanvas(canvas).getText()
   } catch (error) {
     if (!["NotFoundException", "ChecksumException", "FormatException"].includes(error.getKind?.())) throw error
+    return ""
   }
-  const matches = new Map(codes.filter(Boolean).map((code) => [catalogGtin(code), code]))
-  return matches.size === 1 ? [...matches.values()][0] : ""
 }
+
+export async function createShelfReader() {
+  let detector
+  try {
+    const supported = await globalThis.BarcodeDetector?.getSupportedFormats()
+    const formats = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "qr_code", "itf"].filter((f) => supported?.includes(f))
+    if (formats.length) detector = new globalThis.BarcodeDetector({ formats })
+  } catch {}
+  let readers
+  return async (canvas) => {
+    let values = []
+    if (detector) {
+      try { values = (await detector.detect(canvas)).map((item) => item.rawValue) }
+      catch { detector = null }
+      if (values.some(productCode)) return classifyShelfCodes(values)
+    }
+    if (!readers) {
+      const { BrowserMultiFormatOneDReader, BrowserQRCodeReader } = await import("@zxing/browser")
+      readers = { linear: new BrowserMultiFormatOneDReader(), qr: new BrowserQRCodeReader() }
+    }
+    values.push(decodeCanvas(readers.qr, canvas), decodeCanvas(readers.linear, canvas))
+    if (!values.some(productCode)) {
+      const rotated = rotateScanImage(canvas)
+      try { values.push(decodeCanvas(readers.linear, rotated)) }
+      finally { rotated.width = rotated.height = 0 }
+    }
+    // Electronic labels often put the JAN at the edge, below the price.
+    if (!values.some(productCode)) {
+      const band = document.createElement("canvas")
+      band.width = canvas.width
+      band.height = Math.max(1, Math.ceil(canvas.height / 3))
+      const ctx = band.getContext("2d")
+      for (const y of [canvas.height - band.height, 0]) {
+        ctx.drawImage(canvas, 0, y, band.width, band.height, 0, 0, band.width, band.height)
+        values.push(decodeCanvas(readers.linear, band))
+      }
+      band.width = band.height = 0
+    }
+    return classifyShelfCodes(values.filter(Boolean))
+  }
+}
+
+export function parseShelfList(text) {
+  return String(text).normalize("NFKC").split(/\r?\n/).flatMap((line, index) => {
+    if (!line.trim()) return []
+    const match = line.trim().match(/^(\d+)(?:\s*[,，]\s*|\s+)[¥￥]?(\d{1,3}(?:,\d{3})+|\d+)$/)
+    if (!match || !catalogGtin(match[1]) || !validShelfPrice(match[2].replaceAll(",", ""))) {
+      throw new Error(`第 ${index + 1} 行格式有误，请填写「条码 价格」。`)
+    }
+    return [{ code: match[1], price: String(Number(match[2].replaceAll(",", ""))) }]
+  })
+}
+
+export const validShelfPrice = (value) => /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 100000
 
 export function makeShelfPriceImage(original) {
   const canvas = document.createElement("canvas")
