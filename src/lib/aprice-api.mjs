@@ -574,6 +574,16 @@ export async function adminUpsertPrice(payload) {
   return rpc("admin_upsert_price", { payload }, session.access_token)
 }
 
+export async function findAdminPriceSnapshot({ product_id, store_id, is_member_price, collected_at }) {
+  const session = await requireSession()
+  const rows = await request("prices", { token: session.access_token, query: {
+    select: "id,price_yen", product_id: `eq.${product_id}`, store_id: `eq.${store_id}`,
+    is_member_price: `eq.${is_member_price}`, collected_at: `eq.${collected_at}`, source: "eq.manual",
+    note: "eq.价签快速录入", limit: 1,
+  } })
+  return rows?.[0] || null
+}
+
 export async function adminDeleteProduct(targetId) {
   const session = await requireSession()
   return rpc("admin_delete_product", { target_id: targetId }, session.access_token)

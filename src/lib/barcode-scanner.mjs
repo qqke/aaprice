@@ -40,7 +40,7 @@ export async function createBarcodeScanner() {
   }
 }
 
-export async function scanBarcodeImage(file) {
+export async function loadScanImage(file) {
   if (file.size > 20 * 1024 * 1024) throw new Error("图片不能超过 20 MB，请选择较小的图片。")
   const url = URL.createObjectURL(file)
   try {
@@ -50,20 +50,36 @@ export async function scanBarcodeImage(file) {
     const scale = Math.min(1, 2048 / Math.max(image.naturalWidth, image.naturalHeight))
     const width = Math.max(1, Math.round(image.naturalWidth * scale))
     const height = Math.max(1, Math.round(image.naturalHeight * scale))
-    const scanner = await createBarcodeScanner()
     const snapshot = document.createElement("canvas")
-    for (const rotated of [false, true]) {
-      snapshot.width = rotated ? height : width
-      snapshot.height = rotated ? width : height
-      const context = snapshot.getContext("2d")
-      if (rotated) { context.translate(height, 0); context.rotate(Math.PI / 2) }
-      context.drawImage(image, 0, 0, width, height)
-      const results = (await scanner.detect(snapshot)).filter((item) => /^\d{8}$|^\d{12,14}$/.test(item.rawValue))
-      if (results.length > 1) throw new Error("图片中有多个条码，请裁剪到一个商品后重试。")
-      if (results.length) return { ...results[0], snapshot }
-    }
-    throw new Error("没有识别到商品条形码，请选择清晰的条码图片，或手动输入 JAN 码。")
+    snapshot.width = width
+    snapshot.height = height
+    snapshot.getContext("2d").drawImage(image, 0, 0, width, height)
+    return snapshot
   } finally {
     URL.revokeObjectURL(url)
   }
+}
+
+export async function scanBarcodeImage(file) {
+  const original = await loadScanImage(file)
+  const scanner = await createBarcodeScanner()
+  for (const rotated of [false, true]) {
+    const snapshot = rotated ? rotateScanImage(original) : original
+    const results = (await scanner.detect(snapshot)).filter((item) => /^\d{8}$|^\d{12,14}$/.test(item.rawValue))
+    if (results.length > 1) throw new Error("图片中有多个条码，请裁剪到一个商品后重试。")
+    if (results.length) return { ...results[0], snapshot }
+  }
+  throw new Error("没有识别到商品条形码，请选择清晰的条码图片，或手动输入 JAN 码。")
+}
+
+export function rotateScanImage(original) {
+  const { width, height } = original
+  const snapshot = document.createElement("canvas")
+  snapshot.width = height
+  snapshot.height = width
+  const context = snapshot.getContext("2d")
+  context.translate(snapshot.width, 0)
+  context.rotate(Math.PI / 2)
+  context.drawImage(original, 0, 0)
+  return snapshot
 }
