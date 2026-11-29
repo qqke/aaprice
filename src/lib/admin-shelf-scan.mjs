@@ -20,7 +20,7 @@ export function productCode(value) {
   }
 }
 
-export function preferredShelfPrice(text) {
+export function preferredShelfPrice(text, { requireTaxEvidence = false } = {}) {
   const normalized = String(text || "").normalize("NFKC")
   const amounts = new Set()
   const taxed = []
@@ -39,6 +39,7 @@ export function preferredShelfPrice(text) {
   const pairs = numbers.filter((gross) => numbers.some((net) => net >= 10 && net < gross
     && [1.08, 1.1].some((rate) => Math.abs(net * rate - gross) < 1)))
   if (pairs.length) return String(Math.max(...pairs))
+  if (requireTaxEvidence) return ""
   if (currency.length) return String(Math.max(...currency))
   return numbers.length ? String(Math.max(...numbers)) : ""
 }
@@ -106,12 +107,19 @@ export async function createShelfReader() {
   }
 }
 
-export function parseShelfList(text) {
+export function parseShelfList(text, { keepInvalid = false } = {}) {
   return String(text).normalize("NFKC").split(/\r?\n/).flatMap((line, index) => {
     if (!line.trim()) return []
-    const match = line.trim().match(/^(\d+)(?:\s*[,，]\s*|\s+)[¥￥]?(\d{1,3}(?:,\d{3})+|\d+)$/)
+    const normalized = line.trim().replace(/^"(\d+)"(?=\s*[,\t])/, "$1")
+      .replace(/([,\t]\s*)"([¥￥]?[\d,]+)"$/, "$1$2")
+    if (index === 0 && /^(?:"?(?:barcode|jan|gtin|条码|商品条码)"?)[,\t]\s*"?(?:price(?:_yen)?|税込価格|含税价(?:格)?|价格)"?$/i.test(normalized)) return []
+    const match = normalized.match(/^(\d+)(?:\s*[,，]\s*|\s+)[¥￥]?(\d{1,3}(?:,\d{3})+|\d+)$/)
     if (!match || !catalogGtin(match[1]) || !validShelfPrice(match[2].replaceAll(",", ""))) {
-      throw new Error(`第 ${index + 1} 行格式有误，请填写「条码 价格」。`)
+      const error = `第 ${index + 1} 行格式有误，请填写「条码 价格」。`
+      if (!keepInvalid) throw new Error(error)
+      const fields = normalized.match(/^(\d+)[,\s]+(.*)$/)
+      // Preserve the original line for review. Never guess a price from malformed columns.
+      return [{ code: fields?.[1] || "", price: "", error: error + " 原文：" + line.trim() }]
     }
     return [{ code: match[1], price: String(Number(match[2].replaceAll(",", ""))) }]
   })

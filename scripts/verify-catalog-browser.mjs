@@ -3,10 +3,11 @@ import { createServer } from "node:http"
 import { access, readFile, mkdir } from "node:fs/promises"
 import { resolve, extname, sep } from "node:path"
 import { chromium } from "playwright-core"
+import { verifyShelfStream } from "./verify-shelf-stream.mjs"
 import { verifyScannerBrowser } from "./verify-scanner-browser.mjs"
 
 // Run after npm run build. All API traffic is intercepted; no real user data or events.
-const root = resolve("dist")
+const root = resolve(process.env.BUILD_DIR || "dist")
 await mkdir("artifacts/commercial-audit", { recursive: true })
 await access(resolve(root, "index.html"))
 const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".woff2": "font/woff2", ".svg": "image/svg+xml" }
@@ -44,6 +45,11 @@ try {
   const missingJan = "4901234567894"
   let stubRegistered = false, adminFixture = false, stubCompleted = false, registrations = 0
   const scannedStub = () => ({ ...product(missingJan, stubCompleted ? "已完善测试商品" : `待完善商品 · JAN ${missingJan}`), barcode: missingJan, image_url: "", needs_details: !stubCompleted })
+  const shelfSize = process.env.SHELF_LOAD_TEST === "1" ? 10000 : 66
+  const shelfWriteDelay = Number(process.env.SHELF_WRITE_DELAY_MS || 0)
+  const shelfCode = n => String(4910000000000 + n)
+  const shelfLedger = new Map()
+  let shelfTest = false, missingRecovered = false, shelfLookups = 0, shelfWrites = 0
   await page.route("https://r.jina.ai/**", route => route.fulfill({ status: route.request().url().includes("jancode.xyz") ? 404 : 200, contentType: "text/plain", body: "[別の商品](https://item.rakuten.co.jp/shop/4900000000000/)" }))
   const fixtureLists = {
     user_price_logs: Array.from({ length: 123 }, (_, i) => ({ id: `log-${i}`, product_id: "needle", price_yen: 100, created_at: "2026-10-24T00:00:00Z" })),
@@ -58,6 +64,30 @@ try {
   await page.route("**/rest/v1/**", async route => {
     const request = route.request(), url = new URL(request.url()), body = request.postDataJSON()
     const table = url.pathname.split("/").at(-1)
+    if (shelfTest && table === "products" && url.searchParams.get("select") === "id,name,barcode") {
+      shelfLookups++
+      const codes = url.searchParams.get("barcode").match(/\d+/g)
+        .filter(code => code.length === 13 && code.startsWith("491") && (missingRecovered || code !== shelfCode(1)))
+      return route.fulfill({ json: codes.map(code => ({ id: code, barcode: code, name: code })) })
+    }
+    if (shelfTest && table === "admin_upsert_price") {
+      if (shelfWriteDelay) await new Promise(resolve => setTimeout(resolve, shelfWriteDelay))
+      const value = body.payload
+      assert.equal(value.store_id, "default-store")
+      assert.equal(value.price_yen, value.product_id === shelfCode(0) && value.id ? 3600 : 3456)
+      assert.ok(value.id || !shelfLedger.has(value.product_id), "duplicate price snapshot")
+      shelfWrites++
+      shelfLedger.set(value.product_id, { ...value, id: "quote-" + value.product_id })
+      if (value.product_id === shelfCode(0) && !value.id) {
+        return route.fulfill({ status: 503, json: { message: "模拟提交后未收到回执" } })
+      }
+      return route.fulfill({ json: { id: "quote-" + value.product_id } })
+    }
+    if (shelfTest && table === "prices" && url.searchParams.has("collected_at")) {
+      const found = shelfLedger.get(url.searchParams.get("product_id").slice(3))
+      assert.equal("eq." + found.collected_at, url.searchParams.get("collected_at"))
+      return route.fulfill({ json: [found] })
+    }
     if (table === "user_price_logs" && request.method() === "POST") { savedPrices.push(body); return route.fulfill({ json: [{ id: "isolated-price", ...body }] }) }
     if (table === "register_scanned_product") { registrations++; stubRegistered = true; return route.fulfill({ json: scannedStub() }) }
     if (adminFixture && table === "profiles") return route.fulfill({ json: [{ id: fixtureUserId, role: "admin", full_name: "隔离管理员" }] })
@@ -377,6 +407,41 @@ try {
   await page.getByLabel("第 1 行价格", { exact: true }).fill("3456")
   await page.locator('[data-save-state="ready"]').waitFor()
   assert.ok(await batchSave.isEnabled())
+  // Leave one incomplete manual row to verify valid rows can be committed independently.
+  await page.getByLabel("第 1 行价格", { exact: true }).fill("")
+  shelfTest = true
+  await page.setViewportSize({ width: 390, height: 844 })
+  const loadStarted = performance.now()
+  const sheet = "barcode,price\n" + Array.from({ length: shelfSize }, (_, i) => shelfCode(i) + ',"3,456"').join("\n")
+  await page.locator('input[accept^=".csv"]').setInputFiles({ name: "prices.csv", mimeType: "text/csv", buffer: Buffer.from(sheet) })
+  await page.getByText("已读入 " + shelfSize + " 行，去重后列表共 " + (shelfSize + 1) + " 条。").waitFor()
+  assert.equal(await page.getByRole("textbox", { name: /^第 .* 行价格$/ }).count(), 50)
+  await page.getByRole("button", { name: "下一页" }).click()
+  await page.getByLabel("第 51 行价格", { exact: true }).waitFor()
+  await page.getByRole("button", { name: "先保存有效的 " + shelfSize + " 行" }).click()
+  await page.getByText("已保存 " + (shelfSize - 2) + " 条。 剩余 3 条已保留，可编辑后重试。").waitFor({ timeout: 600000 })
+  assert.equal(shelfLookups, Math.ceil(shelfSize / 64))
+  await page.reload()
+  const shelfTab = page.getByRole("tab", { name: "快速录价" })
+  try { await shelfTab.click() }
+  catch (error) { throw new Error("Shelf reload: " + (await page.locator("body").innerText()).slice(0, 900) + " " + JSON.stringify(errors), { cause: error }) }
+  await page.getByLabel("第 2 行价格", { exact: true }).fill("3600")
+  missingRecovered = true
+  await page.getByRole("button", { name: "先保存有效的 2 行" }).click()
+  await page.getByText("已保存 2 条。 剩余 1 条已保留，可编辑后重试。").waitFor()
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile shelf layout overflows")
+  assert.equal(shelfLedger.size, shelfSize)
+  assert.equal(shelfWrites, shelfSize + 1, "only the edited recovered price gets an extra update")
+  assert.equal(shelfLedger.get(shelfCode(0)).price_yen, 3600)
+  console.log("Shelf browser fixture:", shelfSize, "unique saved quotes,", shelfLookups, "catalog requests,",
+    ((performance.now() - loadStarted) / 1000).toFixed(1), "seconds including recovery; simulated write delay", shelfWriteDelay, "ms")
+  shelfTest = false
+  if (process.env.SHELF_CAMERA_TEST === "1") {
+    await page.getByText("行操作", { exact: true }).click()
+    await page.getByRole("button", { name: "移除", exact: true }).click()
+    await page.getByLabel("录价门店").selectOption("default-store")
+    await verifyShelfStream(page)
+  }
   adminFixture = false
   accountFixtures = true
   await page.goto(origin + "/me/")

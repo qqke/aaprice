@@ -22,7 +22,7 @@ test("a source can change barcode formatting without duplicating a price observa
 test("scanning preserves an exact legacy match and reports an ambiguous alias", async (t) => {
   globalThis.__APriceConfig = { supabaseUrl: "https://catalog.example", supabaseAnonKey: "fixture" }
   t.after(() => { delete globalThis.__APriceConfig })
-  const { fetchProductByBarcode } = await import("../src/lib/aprice-api.mjs")
+  const { fetchProductByBarcode, fetchShelfProducts } = await import("../src/lib/aprice-api.mjs")
   const products = [{ id: "first", barcode: "96385074" }, { id: "second", barcode: "000096385074" }]
   t.mock.method(globalThis, "fetch", async url => {
     assert.match(url.searchParams.get("barcode"), /in\.\(96385074,000096385074,/)
@@ -30,6 +30,10 @@ test("scanning preserves an exact legacy match and reports an ambiguous alias", 
   })
   assert.equal((await fetchProductByBarcode("000096385074")).id, "second")
   await assert.rejects(fetchProductByBarcode("00000096385074"), /多个历史商品/)
+  const matches = await fetchShelfProducts(["96385074", "00000096385074", "4900000000001"])
+  assert.equal(matches.get("96385074").product.id, "first")
+  assert.match(matches.get("00000096385074").error, /多个历史商品/)
+  assert.equal(matches.get("4900000000001").product, null)
   products.pop()
   assert.equal((await fetchProductByBarcode("00000096385074")).id, "first")
 })

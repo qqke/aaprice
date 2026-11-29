@@ -1,4 +1,4 @@
-import { barcodeForms } from "./gtin.mjs"
+import { barcodeForms, catalogGtin } from "./gtin.mjs"
 import { authRedirectUrl } from "./paths.mjs"
 
 const runtimeConfig = globalThis.__APriceConfig || {}
@@ -133,11 +133,36 @@ export async function fetchProductByBarcode(value) {
   const rows = await request("products", {
     query: { select: "*", barcode: filter },
   })
+  return selectBarcodeMatch(barcode, rows)
+}
+
+function selectBarcodeMatch(barcode, rows) {
   if (!rows?.length) return null
   if (rows.length === 1) return rows[0]
   const exact = rows.filter(product => product.barcode === barcode)
   if (exact.length === 1) return exact[0]
   throw new Error("条码对应多个历史商品，请按商品名搜索并核对包装")
+}
+
+// The caller supplies at most 64 distinct shelf rows per lookup. Group padded
+// equivalents together, preserving exact-match precedence for legacy catalog rows.
+export async function fetchShelfProducts(codes) {
+  const forms = [...new Set(codes.flatMap(barcodeForms))]
+  const grouped = new Map()
+  const limit = 256
+  for (let offset = 0; forms.length; offset += limit) {
+    const page = await request("products", { query: { select: "id,name,barcode", barcode: `in.(${forms.join(",")})`, order: "id", limit, offset } })
+    for (const product of page) {
+      const key = catalogGtin(product.barcode)
+      if (!grouped.has(key)) grouped.set(key, [])
+      grouped.get(key).push(product)
+    }
+    if (page.length < limit) break
+  }
+  return new Map(codes.map(code => {
+    try { return [code, { product: selectBarcodeMatch(code, grouped.get(catalogGtin(code))) }] }
+    catch (error) { return [code, { error: error.message }] }
+  }))
 }
 
 export async function registerScannedProduct(barcode) {

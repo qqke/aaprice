@@ -3,6 +3,7 @@ import { cameraErrorMessage, getBarcodeCrop } from "@/lib/barcode-scanner.mjs"
 import { createShelfReader } from "@/lib/admin-shelf-scan.mjs"
 
 export default function ShelfStream({ onCapture, onStop }) {
+  const [pace, setPace] = useState(null)
   const videoRef = useRef(null)
   const guideRef = useRef(null)
   const callbacks = useRef({ onCapture, onStop })
@@ -12,11 +13,18 @@ export default function ShelfStream({ onCapture, onStop }) {
   useEffect(() => {
     const video = videoRef.current
     const canvas = document.createElement("canvas")
+    const startedAt = performance.now()
+    let count = 0
+    function updatePace() {
+      if (count) setPace({ count, rate: Math.round(count * 60000 / Math.max(1000, performance.now() - startedAt)) })
+    }
+    const paceTimer = setInterval(updatePace, 5000)
     let stream, timer, lastCode = "", stopped = false
     function stop(message) {
       if (stopped) return
       stopped = true
       clearTimeout(timer)
+      clearInterval(paceTimer)
       stream?.getTracks().forEach((track) => track.stop())
       video.srcObject = null
       if (message) callbacks.current.onStop(message)
@@ -44,6 +52,8 @@ export default function ShelfStream({ onCapture, onStop }) {
         const ctx = canvas.getContext("2d", { willReadFrequently: true })
         async function tick() {
           if (stopped) return
+          const started = performance.now()
+          let interval = 320
           try {
             const crop = getBarcodeCrop(video.videoWidth, video.videoHeight,
               video.getBoundingClientRect(), guideRef.current.getBoundingClientRect())
@@ -58,15 +68,17 @@ export default function ShelfStream({ onCapture, onStop }) {
                 lastCode = ""
                 setMessage(message)
               } else if (lastCode !== code) {
+                interval = 150
                 const result = callbacks.current.onCapture(code, canvas)
                 if (result.accepted) lastCode = code
+                if (result.added) { count++; updatePace() }
                 setMessage(result.message)
               }
             }
           } catch {
             if (!stopped) setMessage("当前画面识别失败，请移近价签或使用拍照。")
           }
-          if (!stopped) timer = setTimeout(tick, 420)
+          if (!stopped) timer = setTimeout(tick, Math.max(70, interval - (performance.now() - started)))
         }
         await tick()
       } catch (error) {
@@ -86,6 +98,8 @@ export default function ShelfStream({ onCapture, onStop }) {
       <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 size-full object-cover" aria-label="连续扫描相机" />
       <div ref={guideRef} className="pointer-events-none absolute inset-[6%] rounded-lg border-2 border-white/90" />
     </div>
+    {pace && <p className="text-sm tabular-nums">本轮已扫 {pace.count} 件 · {pace.rate} 件/分钟 · 两小时目标需平均保存 84 件/分钟</p>}
+    <p className="text-xs text-muted-foreground">对准一张价签，条码完整入框，尽量让含税价靠右。</p>
     <p role="status" className="text-sm">{message}</p>
   </div>
 }

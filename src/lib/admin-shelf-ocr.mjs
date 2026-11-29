@@ -1,3 +1,4 @@
+import { appPath } from "./paths.mjs"
 import Tesseract from "tesseract.js/dist/tesseract.esm.min.js"
 import workerPath from "tesseract.js/dist/worker.min.js?url"
 import corePath from "tesseract.js-core/tesseract-core-lstm.wasm.js?url"
@@ -8,6 +9,7 @@ export async function createShelfPriceWorker() {
   const starting = Tesseract.createWorker("eng", 1, {
     workerPath,
     corePath,
+    langPath: new URL(appPath("/ocr/"), window.location.origin).href,
     workerBlobURL: false,
     // Tesseract can report a model-load error without settling createWorker.
     errorHandler: rejectStartup,

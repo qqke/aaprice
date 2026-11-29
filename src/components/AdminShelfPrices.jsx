@@ -1,11 +1,12 @@
-import { Fragment, useEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 import { Camera, Image, Plus, Save, ScanLine } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import ShelfStream from "@/components/ShelfStream"
-import { adminUpsertPrice, fetchProductByBarcode, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError, searchStores } from "@/lib/aprice-api.mjs"
+import { adminUpsertPrice, fetchProductByBarcode, fetchShelfProducts, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError, searchStores } from "@/lib/aprice-api.mjs"
+import { readLocation } from "@/lib/location.mjs"
 import { loadScanImage } from "@/lib/barcode-scanner.mjs"
-import { catalogGtin } from "@/lib/gtin.mjs"
+import { mergeShelfEntries, quoteKey, readyShelfRows, readShelfDraft, saveShelfChunks, shelfPageSize, storeShelfDraft } from "@/lib/shelf-throughput.mjs"
 import { createShelfReader, makeShelfPriceImage, parseShelfList, preferredShelfPrice, productCode, recentShelfStore, shelfBatchState, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
 
 function newRow(store, code = "", price = "") {
@@ -13,19 +14,20 @@ function newRow(store, code = "", price = "") {
     priceEdited: Boolean(price), attempted: false, error: "", lookupMessage: "", collectedAt: new Date().toISOString() }
 }
 
-function sameQuote(a, b) {
-  const identity = catalogGtin(productCode(a.code))
-  return identity && identity === catalogGtin(productCode(b.code)) && a.store.id === b.store.id && a.member === b.member
-}
-
 export default function AdminShelfPrices({ userId, visible, onSaved }) {
+  const manualStore = useRef(false)
   const [storeId, setStoreId] = useState(() => recentShelfStore(userId))
   const [rememberedStore, setRememberedStore] = useState(null)
   const [stores, setStores] = useState([])
   const [query, setQuery] = useState("")
   const [storeStatus, setStoreStatus] = useState("")
-  const [queue, setQueue] = useState([])
-  const rows = useRef([])
+  const [queue, setQueue] = useState(() => readShelfDraft(userId))
+  const rows = useRef(queue)
+  const [page, setPage] = useState(0)
+  const [draftWarning, setDraftWarning] = useState("")
+  const index = useRef(null)
+  const draftTimer = useRef()
+  const sheetInput = useRef(null)
   const [busy, setBusy] = useState("")
   const [status, setStatus] = useState("")
   const [streaming, setStreaming] = useState(false)
@@ -39,13 +41,42 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
   const liveJobs = useRef({ count: 0, tail: Promise.resolve() })
   useEffect(() => { if (!visible) setStreaming(false) }, [visible])
 
-  function changeRows(transform) {
+  function persistDraft() {
+    clearTimeout(draftTimer.current)
+    draftTimer.current = undefined
+    try {
+      storeShelfDraft(userId, rows.current)
+      if (active.current) setDraftWarning("")
+    } catch {
+      if (active.current) setDraftWarning("浏览器无法保存本页草稿，请保持页面打开直到保存完成。")
+    }
+  }
+  useEffect(() => {
+    window.addEventListener("pagehide", persistDraft)
+    return () => {
+      window.removeEventListener("pagehide", persistDraft)
+      if (draftTimer.current) persistDraft()
+    }
+  }, [userId])
+
+  function changeRows(transform, identityChanged = true) {
     if (!active.current) return
     rows.current = transform(rows.current)
     setQueue(rows.current)
+    if (identityChanged) index.current = null
+    if (!draftTimer.current) draftTimer.current = setTimeout(persistDraft, 1000)
+  }
+  function appendScan(row) {
+    if (!index.current) index.current = new Set(rows.current.map(quoteKey))
+    const key = quoteKey(row)
+    if (key && index.current.has(key)) return false
+    if (key) index.current.add(key)
+    setPage(Math.floor(rows.current.length / shelfPageSize))
+    changeRows(items => [...items, row], false)
+    return true
   }
   function updateRow(id, changes) {
-    changeRows((items) => items.map((row) => row.id === id ? { ...row, ...changes } : row))
+    changeRows((items) => items.map((row) => row.id === id ? { ...row, ...changes } : row), "code" in changes || "member" in changes)
   }
 
   useEffect(() => {
@@ -63,7 +94,7 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     if (recent) {
       fetchStoresByIds([recent]).then(([store]) => {
         if (!current) return
-        if (store) setRememberedStore(store)
+        if (store) setRememberedStore(selected => selected || store)
         else setStoreId((selected) => selected === recent ? "" : selected)
       }).catch((error) => { if (current) setStoreStatus(friendlyApiError(error)) })
     }
@@ -74,9 +105,15 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     let current = true
     const timer = setTimeout(async () => {
       try {
-        const rows = await searchStores(query, 30, 0, { physicalOnly: true })
+        const location = readLocation()
+        const rows = await searchStores(query, 30, 0, { physicalOnly: true, location })
         if (current) {
           setStores(rows)
+          const nearest = rows[0]
+          if (!query && location && !manualStore.current && nearest?.lat != null && nearest.lng != null) {
+            setStoreId(nearest.id)
+            setRememberedStore(nearest)
+          }
           setStoreStatus(rows.length ? "" : "未找到门店，请试试店名、城市或地址。")
         }
       } catch (error) {
@@ -99,8 +136,8 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
       product = await fetchProductByBarcode(code)
       if (!product) message = "已读到条码，商品库无匹配。请核对或补扫包装 JAN。"
     } catch (error) { message = friendlyApiError(error) }
-    changeRows((items) => items.map((r) => r.id === id && productCode(r.code) === code
-      ? { ...r, product, lookupMessage: message } : r))
+    changeRows((items) => items.map((r) => r.id === id && !r.attempted && productCode(r.code) === code
+      ? { ...r, product, lookupMessage: message } : r), false)
   }
 
   async function readPrice(canvas) {
@@ -110,15 +147,22 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
       loading.catch(() => { if (workerRef.current === loading) workerRef.current = null })
     }
     const worker = await workerRef.current
-    const result = await worker.recognize(canvas)
-    return preferredShelfPrice(result.data.text)
+    // On Japanese electronic labels the barcode often shares a baseline with
+    // the price. Isolate the amount to avoid OCR segmenting both as one word.
+    const left = Math.floor(canvas.width / 2)
+    const right = await worker.recognize(canvas, { rectangle: { left, top: 0,
+      width: canvas.width - left, height: canvas.height } })
+    const paired = preferredShelfPrice(right.data.text, { requireTaxEvidence: true })
+    if (paired) return paired
+    const whole = await worker.recognize(canvas)
+    return preferredShelfPrice([whole.data.text, right.data.text].join("\n"))
   }
 
   async function fillPrice(id, canvas) {
     try {
       const price = await readPrice(canvas)
       changeRows((items) => items.map((row) => row.id === id
-        ? { ...row, price: row.priceEdited ? row.price : price || row.price, priceMessage: "" } : row))
+        ? { ...row, price: row.priceEdited ? row.price : price || row.price, priceMessage: price ? "" : "未读到金额，请手填或补拍价格。" } : row), false)
       return price ? "请核对本行含税价格，可直接修改。" : "未识别到金额，请在本行填写含税价格。"
     } catch {
       updateRow(id, { priceMessage: "OCR 暂不可用，请手填价格。" })
@@ -128,34 +172,28 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
 
   async function capture(code, image) {
     const row = newRow(selectedStore, code)
-    if (code && rows.current.some((existing) => sameQuote(existing, row))) return "此条码已在列表中，请移到下一张价签。"
-    changeRows((items) => [...items, row])
+    if (!appendScan(row)) return "此条码已在列表中，请移到下一张价签。"
     const [, feedback] = await Promise.all([identify(row.id, code), fillPrice(row.id, makeShelfPriceImage(image))])
     return (code || "新行") + " · " + feedback
   }
 
   function captureLive(code, image) {
     const row = newRow(selectedStore, code)
-    if (rows.current.some((existing) => sameQuote(existing, row))) {
-      return { accepted: true, message: "此条码已在列表中，请移到下一张价签。" }
-    }
-    // Retain only a few small price frames while one OCR worker processes them in order.
     const jobs = liveJobs.current
     if (jobs.count >= 3) return { accepted: false, message: "前几张正在识别，请将当前价签留在框内。" }
+    if (!appendScan(row)) return { accepted: true, message: "此条码已在列表中，请移到下一张价签。" }
     const frame = makeShelfPriceImage(image)
     jobs.count++
     setBusy("scan")
-    changeRows((items) => [...items, row])
-    const lookup = identify(row.id, code)
+    // Resolve streamed product codes together at save time, off the OCR path.
     jobs.tail = jobs.tail.then(async () => {
       if (active.current) await fillPrice(row.id, frame)
       else frame.width = frame.height = 0
-      await lookup
     }).finally(() => {
       jobs.count--
       if (active.current && !jobs.count) setBusy("")
     })
-    return { accepted: true, message: code + " 已加入列表，可以扫下一张。" }
+    return { accepted: true, added: true, message: code + " 已加入列表，可以扫下一张。" }
   }
 
   function openPhoto(input, id = "", mode = "both") {
@@ -200,52 +238,79 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     }
   }
 
-  function importList() {
+  function importList(text, keepInvalid = false) {
     try {
-      const entries = parseShelfList(paste)
-      const next = [...rows.current]
-      for (const { code, price } of entries) {
-        const entry = newRow(selectedStore, code, price)
-        const index = next.findIndex((row) => sameQuote(row, entry))
-        if (index >= 0) next[index] = { ...next[index], price, priceEdited: true }
-        else next.push(entry)
-      }
-      changeRows(() => next)
+      const entries = parseShelfList(text, { keepInvalid })
+      if (!entries.length) throw new Error("清单中没有商品。")
+      changeRows(items => mergeShelfEntries(items, entries, selectedStore, newRow))
+      setPage(0)
       setPaste("")
-      setStatus("已读入 " + entries.length + " 行，请核对列表。")
+      setStatus("已读入 " + entries.length + " 行，去重后列表共 " + rows.current.length + " 条。")
     } catch (error) { setStatus(friendlyApiError(error)) }
   }
 
-  const batch = shelfBatchState(queue, busy, streaming)
+  async function importFile(event) {
+    const file = event.target.files[0]
+    event.target.value = ""
+    if (!file || working.current || !selectedStore) return
+    working.current = true
+    setBusy("import")
+    try {
+      const text = await file.text()
+      if (active.current) importList(text, true)
+    } catch (error) { setStatus(friendlyApiError(error)) }
+    finally { working.current = false; if (active.current) setBusy("") }
+  }
 
-  async function saveQueue() {
-    // Refs also guard the interval before React commits the next render.
-    if (working.current || liveJobs.current.count || shelfBatchState(rows.current, busy, streaming).phase !== "ready") return
+  const batch = useMemo(() => shelfBatchState(queue, busy, streaming), [queue, busy, streaming])
+  const partial = useMemo(() => batch.line ? readyShelfRows(queue) : [], [batch.line, queue])
+  const lastPage = Math.max(0, Math.ceil(queue.length / shelfPageSize) - 1)
+  const currentPage = Math.min(page, lastPage)
+  const first = currentPage * shelfPageSize
+
+  async function saveQueue(validOnly = false) {
+    if (working.current || liveJobs.current.count || streaming || busy) return
+    const source = validOnly ? readyShelfRows(rows.current) : rows.current
+    if (shelfBatchState(source, busy, streaming).phase !== "ready") return
     working.current = true
     setBusy("save")
-    setStatus("正在保存报价…")
-    const saved = new Set()
-    for (const row of rows.current) {
-      try {
-        const product = row.product || await fetchProductByBarcode(productCode(row.code))
-        if (!product) throw new Error("商品库无匹配，请核对条码或先在商品库登记。")
-        const payload = { product_id: product.id, store_id: row.store.id, price_yen: Number(row.price),
-          is_member_price: row.member, source: "manual", note: "价签快速录入", collected_at: row.collectedAt }
-        const previous = row.attempted ? await findAdminPriceSnapshot(payload) : null
-        if (previous?.price_yen !== payload.price_yen) {
-          updateRow(row.id, { attempted: true, product })
-          await adminUpsertPrice(previous ? { ...payload, id: previous.id } : payload)
-        }
-        saved.add(row.id)
-        recentShelfStore(userId, row.store.id)
-      } catch (error) { updateRow(row.id, { error: friendlyApiError(error) }) }
-    }
-    changeRows((items) => items.filter((row) => !saved.has(row.id)))
-    working.current = false
-    if (active.current) {
-      setBusy("")
-      setStatus("已保存 " + saved.size + " 条。" + (rows.current.length ? " 未保存的行已保留，可核对后重试。" : ""))
-      if (saved.size) onSaved()
+    setStatus("正在匹配商品并保存报价…")
+    const started = performance.now()
+    let savedCount = 0
+    let problem = ""
+    let lastStore
+    try {
+      await saveShelfChunks(source, {
+        lookup: fetchShelfProducts, write: adminUpsertPrice, previous: findAdminPriceSnapshot,
+        active: () => active.current, describeError: friendlyApiError,
+        checkpoint(updates) {
+          changeRows(items => items.map(row => updates.has(row.id) ? { ...row, ...updates.get(row.id) } : row), false)
+          persistDraft()
+        },
+        complete({ successes, errors, saved, chunk, processed, total }) {
+          if (!active.current) return
+          changeRows(items => items.filter(row => !successes.has(row.id)).map(row =>
+            errors.has(row.id) ? { ...row, error: errors.get(row.id) } : row))
+          savedCount = saved
+          for (const row of chunk) {
+            if (successes.has(row.id)) lastStore = row.store.id
+          }
+          const rate = Math.round(saved * 60000 / Math.max(1, performance.now() - started))
+          setStatus("已处理 " + processed + " / " + total + "，成功 " + saved + " 条 · 写入 " + rate + " 条/分钟")
+        },
+      })
+    } catch (error) { problem = friendlyApiError(error) }
+    finally {
+      working.current = false
+      if (active.current) {
+        persistDraft()
+        if (lastStore) recentShelfStore(userId, lastStore)
+        setPage(0)
+        setBusy("")
+        setStatus("已保存 " + savedCount + " 条。" + (problem ? " " + problem : "")
+          + (rows.current.length ? " 剩余 " + rows.current.length + " 条已保留，可编辑后重试。" : ""))
+        if (savedCount) onSaved()
+      }
     }
   }
 
@@ -262,7 +327,8 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
         </label>
         <label className="space-y-1 text-sm font-medium"><span>录价门店</span>
           <select className="min-h-11 w-full rounded-lg border bg-background px-3 text-base" value={selectedStore?.id || ""} disabled={Boolean(busy) || recording} onChange={(event) => {
-            const store = stores.find(({ id }) => id === event.target.value)
+            manualStore.current = true
+            const store = storeOptions.find(({ id }) => id === event.target.value)
             setStoreId(event.target.value)
             if (store) setRememberedStore(store)
           }}>
@@ -287,31 +353,41 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-semibold">批量录入 <span className="text-sm text-muted-foreground">{queue.length} 行</span></h2>
-        <Button variant="outline" disabled={!canCapture} onClick={() => changeRows((items) => [...items, newRow(selectedStore)])}><Plus />添加一行</Button>
+        <Button variant="outline" disabled={!canCapture} onClick={() => appendScan(newRow(selectedStore))}><Plus />添加一行</Button>
       </div>
+      <input ref={sheetInput} type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" hidden onChange={importFile} />
+      <Button variant="outline" disabled={!canCapture} onClick={() => sheetInput.current.click()}>导入条码价格文件</Button>
+      <p className="text-xs text-muted-foreground">CSV 或 TSV，第一列商品条码，第二列含税价。可一次导入 10,000 行。</p>
       <details className="rounded-lg border px-3 text-sm">
         <summary className="cursor-pointer py-3 font-medium">粘贴条码和价格</summary>
         <label className="block space-y-1"><span>每行填写一件，条码和价格用空格、Tab 或逗号分隔。</span>
           <textarea className="min-h-20 w-full rounded-lg border bg-background p-2 font-mono text-base" aria-label="条码和价格清单" placeholder="4901234567894 3456" value={paste} disabled={Boolean(busy)} onChange={(event) => setPaste(event.target.value)} />
         </label>
-        <Button className="my-2" disabled={!paste.trim() || !canCapture} onClick={importList}>加入列表</Button>
+        <Button className="my-2" disabled={!paste.trim() || !canCapture} onClick={() => importList(paste)}>加入列表</Button>
       </details>
+      {draftWarning && <p role="status" className="text-sm text-destructive">{draftWarning}</p>}
+      {batch.line && Math.floor((batch.line - 1) / shelfPageSize) !== currentPage &&
+        <Button variant="outline" onClick={() => setPage(Math.floor((batch.line - 1) / shelfPageSize))}>查看第 {batch.line} 行</Button>}
+      {batch.hint && <p id="shelf-save-hint" role="status" className="text-sm text-muted-foreground">{batch.hint}</p>}
+      {status && <p role="status" className="text-sm text-muted-foreground">{status}</p>}
+      {partial.length > 0 && <Button size="lg" onClick={() => saveQueue(true)}>先保存有效的 {partial.length} 行</Button>}
+      <Button size="lg" className="w-full sm:w-auto" data-save-state={batch.phase} data-blocking-row={batch.line} aria-describedby={batch.hint ? "shelf-save-hint" : undefined} disabled={batch.phase !== "ready"} onClick={() => saveQueue()}><Save />{busy === "save" ? "正在保存…" : "全部保存"}</Button>
       <table className="w-full table-fixed border-collapse text-left text-sm">
         <thead className="border-y bg-muted/50"><tr>
           <th scope="col" className="w-[54%] px-1 py-2 sm:px-2">商品条码</th>
           <th scope="col" className="px-1 py-2 sm:px-2">含税价格（日元）</th>
         </tr></thead>
         <tbody>
-          {queue.map((row, index) => <Fragment key={row.id}>
+          {queue.slice(first, first + shelfPageSize).map((row, index) => <Fragment key={row.id}>
             <tr className="align-top">
               <td className="px-1 pt-3 sm:px-2">
-                <Input aria-label={"第 " + (index + 1) + " 行条码"} inputMode="numeric" className="min-h-11 min-w-0 px-2 font-mono text-base" value={row.code} placeholder="商品条码" disabled={Boolean(busy) || row.attempted}
+                <Input aria-label={"第 " + (first + index + 1) + " 行条码"} inputMode="numeric" className="min-h-11 min-w-0 px-2 font-mono text-base" value={row.code} placeholder="商品条码" disabled={Boolean(busy) || row.attempted}
                   onChange={(event) => updateRow(row.id, { code: event.target.value, product: null, lookupMessage: "", error: "" })}
                   onBlur={() => { if (!row.product && !row.attempted && productCode(row.code)) void identify(row.id, row.code) }} />
                 <span className="mt-1 block break-words text-xs text-muted-foreground">{row.product?.name || row.lookupMessage || (!productCode(row.code) ? "请补扫或输入商品条码" : "")}</span>
               </td>
               <td className="px-1 pt-3 sm:px-2">
-                <Input aria-label={"第 " + (index + 1) + " 行价格"} inputMode="numeric" className="min-h-11 w-full px-2 text-base font-semibold tabular-nums" value={row.price} placeholder="输入含税价" disabled={busy === "save"} onChange={(event) => editPrice(row.id, event.target.value)} />
+                <Input aria-label={"第 " + (first + index + 1) + " 行价格"} inputMode="numeric" className="min-h-11 w-full px-2 text-base font-semibold tabular-nums" value={row.price} placeholder="输入含税价" disabled={busy === "save"} onChange={(event) => editPrice(row.id, event.target.value)} />
                 {row.price && !validShelfPrice(row.price) && <p className="text-xs text-destructive">请输入 1–100,000 的整数</p>}
                 {!row.price && row.priceMessage && <p className="text-xs text-muted-foreground">{row.priceMessage}</p>}
               </td>
@@ -334,9 +410,12 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
           {!queue.length && <tr><td colSpan={2} className="border-b py-5 text-center text-muted-foreground">选好门店后，扫码、粘贴清单或手动添加一行。</td></tr>}
         </tbody>
       </table>
-      {batch.hint && <p id="shelf-save-hint" role="status" className="text-sm text-muted-foreground">{batch.hint}</p>}
-      {status && <p role="status" className="text-sm text-muted-foreground">{status}</p>}
-      <Button size="lg" className="w-full sm:w-auto" data-save-state={batch.phase} data-blocking-row={batch.line} aria-describedby={batch.hint ? "shelf-save-hint" : undefined} disabled={batch.phase !== "ready"} onClick={saveQueue}><Save />{busy === "save" ? "正在保存…" : "全部保存"}</Button>
+      {lastPage > 0 && <nav aria-label="录价列表分页" className="flex items-center justify-between gap-2 text-sm">
+        <Button variant="outline" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一页</Button>
+        <span>{first + 1}–{Math.min(first + shelfPageSize, queue.length)} / {queue.length}</span>
+        <Button variant="outline" disabled={currentPage === lastPage} onClick={() => setPage(currentPage + 1)}>下一页</Button>
+      </nav>}
+
     </section>
   </div>
 }

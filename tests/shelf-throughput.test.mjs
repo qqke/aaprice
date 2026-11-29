@@ -1,0 +1,71 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { parseShelfList } from "../src/lib/admin-shelf-scan.mjs"
+import { mergeShelfEntries, readyShelfRows, saveShelfChunks, storeShelfDraft, readShelfDraft } from "../src/lib/shelf-throughput.mjs"
+
+const shop = { id: "shop", name: "门店" }
+const create = (store, code, price) => ({ id: crypto.randomUUID(), store, code, price, member: false,
+  attempted: false, collectedAt: new Date().toISOString(), priceEdited: true, error: "" })
+
+test("shelf file merge preserves raw codes, shop and membership boundaries and attempted snapshots", () => {
+  const original = { ...create(shop, "96385074", "200"), attempted: true }
+  const member = { ...original, id: "member", member: true }
+  const other = { ...original, id: "other", store: { id: "other" } }
+  const entries = parseShelfList('\ufeff"JAN","税込価格"\r\n"000096385074","3,456"\r\n4900000000001\t200')
+  const merged = mergeShelfEntries([original, member, other], entries, shop, create)
+  assert.equal(merged.length, 4)
+  assert.deepEqual(merged[0], { ...original, price: "3456" })
+  assert.deepEqual(merged.slice(1, 3), [member, other])
+  assert.deepEqual(readyShelfRows([...merged, original, create(shop, "", "10")]), merged.slice(1))
+})
+
+test("file import keeps each unreadable row for correction and lets other items proceed", () => {
+  const entries = parseShelfList("barcode,price\n4910000000000,3456\nmissing columns\n4910000000002,-1", { keepInvalid: true })
+  const rows = mergeShelfEntries([], entries, shop, create)
+  assert.equal(rows.length, 3)
+  assert.equal(rows[1].code, "")
+  assert.match(rows[1].error, /missing columns/)
+  assert.equal(rows[2].code, "4910000000002")
+  assert.equal(rows[2].price, "")
+  assert.deepEqual(readyShelfRows(rows), [rows[0]])
+})
+
+test("saves are bounded and an outage stops before attempting the next group", async () => {
+  const rows = Array.from({ length: 128 }, (_, i) => create(shop, String(4910000000000 + i), "100"))
+  let current = 0, peak = 0, attempted = 0, failed = 0
+  await assert.rejects(saveShelfChunks(rows, {
+    lookup: async codes => new Map(codes.map(code => [code, { product: { id: code } }])),
+    async write() {
+      current++
+      peak = Math.max(current, peak)
+      await new Promise(resolve => setImmediate(resolve))
+      current--
+      throw Error("offline")
+    },
+    previous() { assert.fail() },
+    checkpoint(changes) { attempted += changes.size },
+    complete({ errors, saved }) { failed += errors.size; assert.equal(saved, 0) },
+    active: () => true, describeError: e => e.message,
+  }), /已暂停/)
+  assert.equal(peak, 6)
+  assert.equal(failed, 64)
+  assert.equal(attempted, 64)
+})
+
+test("draft snapshots preserve retry identities and remain below the session quota at 10000 rows", t => {
+  const storage = new Map()
+  const original = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage")
+  t.after(() => { if (original) Object.defineProperty(globalThis, "sessionStorage", original); else delete globalThis.sessionStorage })
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
+  } })
+  const rows = Array.from({ length: 10000 }, (_, i) => create(shop, String(4910000000000 + i), "3456"))
+  Object.assign(rows[0], { attempted: true, product: { id: "p", name: "商品" }, error: "offline" })
+  storeShelfDraft("a", rows)
+  assert.ok([...storage.values()][0].length * 2 < 5 * 1024 * 1024)
+  assert.deepEqual(readShelfDraft("a")[0], rows[0])
+  assert.equal(readShelfDraft("a").length, 10000)
+  assert.deepEqual(readShelfDraft("b"), [])
+  storeShelfDraft("a", [])
+  assert.equal(storage.size, 0)
+})
