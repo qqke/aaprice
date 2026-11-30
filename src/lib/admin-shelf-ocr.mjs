@@ -1,3 +1,5 @@
+import { preferredShelfPrice } from "./admin-shelf-scan.mjs"
+import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
 import { appPath } from "./paths.mjs"
 import Tesseract from "tesseract.js/dist/tesseract.esm.min.js"
 import workerPath from "tesseract.js/dist/worker.min.js?url"
@@ -30,4 +32,80 @@ export async function createShelfPriceWorker() {
   } finally {
     clearTimeout(timeout)
   }
+}
+
+export async function recognizeShelfPrice(worker, canvas, { priceOnly = false } = {}) {
+  const left = Math.floor(canvas.width / 2)
+  const right = await worker.recognize(canvas, { rectangle: { left, top: 0, width: canvas.width - left, height: canvas.height } })
+  const pair = text => preferredShelfPrice(text, { requireTaxEvidence: true })
+  const fast = pair(right.data.text)
+  if (fast) return fast
+
+  // A simple single-price label usually needs only two reads, even on a slow phone.
+  const onlyRight = right.data.text.trim()
+  let full
+  if (right.data.confidence >= 80 && /^(?:\d{1,6}|\d{1,3},\d{3})$/.test(onlyRight)) {
+    full = await worker.recognize(canvas)
+    if (full.data.confidence >= 80 && full.data.text.trim() === onlyRight) return preferredShelfPrice(onlyRight)
+    const fullPair = pair(full.data.text)
+    if (fullPair) return fullPair
+  }
+
+  const amounts = []
+  for (const line of findShelfAmountLines(canvas)) {
+    const crop = makeAmountLineImage(canvas, line)
+    try {
+      const { data } = await worker.recognize(crop, { tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE })
+      const text = data.text.trim().replace(/[.,]$/, "").replace(/^(\d{1,3}) (\d{3})$/, "$1$2")
+      if (!/^(?:\d{1,6}|\d{1,3},\d{3})$/.test(text)) continue
+      const value = preferredShelfPrice(text)
+      if (!value) continue
+      for (const other of amounts) {
+        // Net and gross printed on one label are close together. Don't make
+        // a tax pair from two unrelated price labels elsewhere on the shelf.
+        const gapX = Math.max(line.x - other.line.x - other.line.width, other.line.x - line.x - line.width)
+        const gapY = Math.max(line.y - other.line.y - other.line.height, other.line.y - line.y - line.height)
+        const height = Math.max(line.height, other.line.height)
+        if (gapX <= height && gapY <= 2 * height && Math.max(data.confidence, other.confidence) >= 60) {
+          const gross = pair(other.value + "\n" + value)
+          if (gross) return gross
+        }
+      }
+      amounts.push({ value, line, confidence: data.confidence })
+    } finally { crop.width = crop.height = 0 }
+  }
+  const { data } = full || await worker.recognize(canvas)
+  const gross = pair(data.text)
+  if (gross) return gross
+
+  // Try the smaller line below the prominent amount before trusting a single number.
+  const anchor = amounts[0]
+  if (anchor) {
+    const { line } = anchor
+    const x = Math.max(0, line.x - line.width * 0.3)
+    const y = Math.min(canvas.height, line.y + line.height * 0.92)
+    const width = Math.min(canvas.width - x, line.width * 1.9)
+    const height = Math.min(canvas.height - y, line.height * 1.65)
+    if (height >= 5) {
+      const below = makeAmountLineImage(canvas, { x, y, width, height })
+      try {
+        const result = await worker.recognize(below, { tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE })
+        const paired = pair(anchor.value + "\n" + result.data.text)
+        if (paired) return paired
+      } finally { below.width = below.height = 0 }
+    }
+  }
+  const tokens = text => new Set((text.match(/[\d.,]+/g) || []).map(token => preferredShelfPrice(token)).filter(Boolean))
+  const wholeValues = tokens(data.text)
+  const rightValues = tokens(right.data.text)
+  if (priceOnly && wholeValues.size === 1 && data.confidence >= 75) return [...wholeValues][0]
+  // Only accept an unpaired price when the complete label has a single
+  // consistent interpretation. Leave ambiguous values editable and empty.
+  const credible = amounts.filter(a => a.confidence >= 65).map(a => a.value)
+  const observed = new Set([...wholeValues, ...rightValues, ...credible].filter(v => Number(v) >= 10))
+  if (observed.size <= 1 && wholeValues.size === 1) {
+    const [only] = wholeValues
+    if (credible.includes(only) || (data.confidence >= 70 && right.data.confidence >= 70 && rightValues.has(only))) return only
+  }
+  return ""
 }

@@ -22,6 +22,8 @@ export function productCode(value) {
 
 export function preferredShelfPrice(text, { requireTaxEvidence = false } = {}) {
   const normalized = String(text || "").normalize("NFKC")
+    // OCR often appends a dot/comma for 円 or an underline. Keep real decimal and grouping marks.
+    .replace(/(\d)[.,](?=\s|$)/g, "$1")
   const amounts = new Set()
   const taxed = []
   const currency = []

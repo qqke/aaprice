@@ -11,6 +11,7 @@ export async function verifyShelfStream(page) {
     const left = ["0001101","0011001","0010011","0111101","0100011","0110001","0101111","0111011","0110111","0001011"]
     const parity = ["LLLLLL","LLGLGG","LLGGLG","LLGGGL","LGLLGG","LGGLLG","LGGGLL","LGLGLG","LGLGGL","LGGLGL"]
     const invert = s => Array.from(s, v => v === "1" ? "0" : "1").join("")
+    let showPrice = false
     function paint(i) {
       const base = String(491234000000 + i)
       const check = (10 - Array.from(base).reduce((sum, v, p) => sum + Number(v) * (p % 2 ? 3 : 1), 0) % 10) % 10
@@ -20,9 +21,18 @@ export async function verifyShelfStream(page) {
         + "01010" + Array.from(code.slice(7), v => invert(left[v])).join("") + "101"
       ctx.fillStyle = "white"; ctx.fillRect(0,0,960,540)
       ctx.fillStyle = "black"; ctx.font = "bold 76px sans-serif"
-      ctx.fillText(String(3200 + 100 * i), 510, 185)
-      ctx.fillText(String(3456 + 108 * i), 510, 290)
-      for (let b = 0; b < bars.length; b++) if (bars[b] === "1") ctx.fillRect(90 + b * 4, 190, 4, 155)
+      if (i === 41) {
+        ctx.font = "bold 24px sans-serif"
+        ctx.fillStyle = "#555"
+        ctx.fillText(String(3200 + 100 * i), 150, 210)
+        ctx.fillText(String(3456 + 108 * i), 165, 240)
+        ctx.fillText("80452", 630, 140)
+        ctx.fillStyle = "black"
+      } else if (showPrice) {
+        ctx.fillText(String(3200 + 100 * i), 510, 185)
+        ctx.fillText(String(3456 + 108 * i), 510, 290)
+      }
+      for (let b = 0; b < bars.length; b++) if (bars[b] === "1") ctx.fillRect((i === 41 ? 490 : 90) + b * 4, 190, 4, 155)
       return code
     }
     let i = 0
@@ -32,7 +42,16 @@ export async function verifyShelfStream(page) {
     const draw = setInterval(() => paint(i), 60)
     const media = canvas.captureStream(20)
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", { configurable: true, value: async () => media })
-    window.shelfOptics = { next, expected, stop() { clearInterval(draw) } }
+    window.shelfOptics = { next, expected, reveal() { showPrice = true; paint(i) }, stop() { clearInterval(draw) } }
+  })
+  // Reveal the price after the first miss. The barcode never leaves the frame.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector("#admin-panel-shelf")?.textContent.includes("未能确认含税价")) return
+      observer.disconnect()
+      window.shelfOptics.reveal()
+    })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
   })
   await page.getByRole("button", { name: "连续扫描" }).click()
   await page.waitForFunction(() => document.querySelector('input[aria-label="第 1 行价格"]')?.value === "3456", {}, {timeout: 35000})
@@ -43,6 +62,11 @@ export async function verifyShelfStream(page) {
       await new Promise(resolve => setTimeout(resolve, 675))
     }
   })
+  const elapsed = performance.now() - started
+  // Price on the left, smaller numerals, and an unrelated larger code on the right.
+  await page.evaluate(() => window.shelfOptics.next(41))
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('input[aria-label$="行价格"]'))
+    .some(input => input.value === String(3456 + 108 * 41)), {}, { timeout: 15000 })
   await page.getByRole("button", { name: "停止扫描" }).click()
   await page.waitForFunction(() => !["processing","scanning"].includes(document.querySelector("[data-save-state]")?.dataset.saveState))
   const result = await page.evaluate(() => {
@@ -54,6 +78,6 @@ export async function verifyShelfStream(page) {
   })
   assert.ok(result.scanned > 1, "continuous scanning should accept multiple different barcodes")
   assert.deepEqual(result.wrong, [], "each captured barcode must have its own tax-inclusive price")
-  console.log("Shelf camera fixture:", result.correct - 1, "/ 40 changing labels correctly paired in",
-    ((performance.now() - started) / 1000).toFixed(1), "seconds after warm-up")
+  console.log("Shelf camera fixture:", result.correct - 2, "/ 40 changing labels correctly paired in",
+    (elapsed / 1000).toFixed(1), "seconds after warm-up")
 }

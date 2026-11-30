@@ -53,3 +53,9 @@ test("prefills one gross price, preferring an explicit tax label and then the hi
   assert.equal(preferredShelfPrice("150\n3456"), "3456")
   assert.equal(preferredShelfPrice("5000mg 4901234567894 8%"), "")
 })
+
+test("OCR punctuation after yen amounts preserves printed tax pairs and excludes decimal fragments", () => {
+  assert.equal(preferredShelfPrice("41005\n3200.\n1 3456", { requireTaxEvidence: true }), "3456")
+  assert.equal(preferredShelfPrice("3,200,\n3,456.", { requireTaxEvidence: true }), "3456")
+  assert.equal(preferredShelfPrice("3.456"), "")
+})

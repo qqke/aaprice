@@ -7,7 +7,7 @@ import { adminUpsertPrice, fetchProductByBarcode, fetchShelfProducts, fetchStore
 import { readLocation } from "@/lib/location.mjs"
 import { loadScanImage } from "@/lib/barcode-scanner.mjs"
 import { mergeShelfEntries, quoteKey, readyShelfRows, readShelfDraft, saveShelfChunks, shelfPageSize, storeShelfDraft } from "@/lib/shelf-throughput.mjs"
-import { createShelfReader, makeShelfPriceImage, parseShelfList, preferredShelfPrice, productCode, recentShelfStore, shelfBatchState, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
+import { createShelfReader, makeShelfPriceImage, parseShelfList, productCode, recentShelfStore, shelfBatchState, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
 
 function newRow(store, code = "", price = "") {
   return { id: crypto.randomUUID(), store, code, price, product: null, member: false,
@@ -38,6 +38,8 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
   const galleryInput = useRef(null)
   const photoTarget = useRef({})
   const working = useRef(false)
+  const latestLiveId = useRef(null)
+  const retryFrame = useRef(null)
   const liveJobs = useRef({ count: 0, tail: Promise.resolve() })
   useEffect(() => { if (!visible) setStreaming(false) }, [visible])
 
@@ -140,33 +142,31 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
       ? { ...r, product, lookupMessage: message } : r), false)
   }
 
-  async function readPrice(canvas) {
+  async function readPrice(canvas, priceOnly) {
     if (!workerRef.current) {
       const loading = import("@/lib/admin-shelf-ocr.mjs").then(({ createShelfPriceWorker }) => createShelfPriceWorker())
       workerRef.current = loading
       loading.catch(() => { if (workerRef.current === loading) workerRef.current = null })
     }
     const worker = await workerRef.current
-    // On Japanese electronic labels the barcode often shares a baseline with
-    // the price. Isolate the amount to avoid OCR segmenting both as one word.
-    const left = Math.floor(canvas.width / 2)
-    const right = await worker.recognize(canvas, { rectangle: { left, top: 0,
-      width: canvas.width - left, height: canvas.height } })
-    const paired = preferredShelfPrice(right.data.text, { requireTaxEvidence: true })
-    if (paired) return paired
-    const whole = await worker.recognize(canvas)
-    return preferredShelfPrice([whole.data.text, right.data.text].join("\n"))
+    const { recognizeShelfPrice } = await import("@/lib/admin-shelf-ocr.mjs")
+    return recognizeShelfPrice(worker, canvas, { priceOnly })
   }
 
-  async function fillPrice(id, canvas) {
+  async function fillPrice(id, canvas, priceOnly = false) {
+    const original = priceOnly ? rows.current.find(row => row.id === id) : null
     try {
-      const price = await readPrice(canvas)
-      changeRows((items) => items.map((row) => row.id === id
-        ? { ...row, price: row.priceEdited ? row.price : price || row.price, priceMessage: price ? "" : "未读到金额，请手填或补拍价格。" } : row), false)
-      return price ? "请核对本行含税价格，可直接修改。" : "未识别到金额，请在本行填写含税价格。"
+      const price = await readPrice(canvas, priceOnly)
+      changeRows(items => items.map(row => {
+        if (row.id !== id) return row
+        const requestedRetake = original && original.price === row.price && original.priceRevision === row.priceRevision
+        if (row.priceEdited && !requestedRetake) return row
+        return { ...row, price: price || row.price, priceMessage: price ? "" : "未能确认含税价，请手填或补拍。" }
+      }), false)
+      return { retry: !price, message: price ? "请核对本行含税价格，可直接修改。" : "未能确认含税价，可以靠近补拍。" }
     } catch {
       updateRow(id, { priceMessage: "OCR 暂不可用，请手填价格。" })
-      return "OCR 暂不可用，请在价格列手填。"
+      return { retry: false, message: "OCR 暂不可用，请在价格列手填。" }
     } finally { canvas.width = canvas.height = 0 }
   }
 
@@ -174,7 +174,7 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     const row = newRow(selectedStore, code)
     if (!appendScan(row)) return "此条码已在列表中，请移到下一张价签。"
     const [, feedback] = await Promise.all([identify(row.id, code), fillPrice(row.id, makeShelfPriceImage(image))])
-    return (code || "新行") + " · " + feedback
+    return (code || "新行") + " · " + feedback.message
   }
 
   function captureLive(code, image) {
@@ -182,18 +182,35 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     const jobs = liveJobs.current
     if (jobs.count >= 3) return { accepted: false, message: "前几张正在识别，请将当前价签留在框内。" }
     if (!appendScan(row)) return { accepted: true, message: "此条码已在列表中，请移到下一张价签。" }
+    latestLiveId.current = row.id
+    retryFrame.current = null
+    enqueueLivePrice(row, image, true)
+    return { accepted: true, added: true, message: code + " 已加入列表，可以扫下一张。" }
+  }
+
+  function enqueueLivePrice(row, image, allowRetry) {
+    const jobs = liveJobs.current
     const frame = makeShelfPriceImage(image)
     jobs.count++
     setBusy("scan")
-    // Resolve streamed product codes together at save time, off the OCR path.
     jobs.tail = jobs.tail.then(async () => {
-      if (active.current) await fillPrice(row.id, frame)
-      else frame.width = frame.height = 0
+      if (!active.current) { frame.width = frame.height = 0; return }
+      const result = await fillPrice(row.id, frame)
+      if (allowRetry && result.retry && latestLiveId.current === row.id) retryFrame.current = row
     }).finally(() => {
       jobs.count--
       if (active.current && !jobs.count) setBusy("")
     })
-    return { accepted: true, added: true, message: code + " 已加入列表，可以扫下一张。" }
+  }
+
+  function retryLivePrice(code, image) {
+    const ticket = retryFrame.current
+    if (!ticket || ticket.code !== code || ticket.store.id !== selectedStore?.id || liveJobs.current.count) return
+    retryFrame.current = null
+    const row = rows.current.find(item => item.id === ticket.id)
+    if (!row || row.code !== code || row.price || row.priceEdited || row.attempted) return
+    enqueueLivePrice(row, image, false)
+    return "正在用这一帧补读含税价，请稍稳一下。"
   }
 
   function openPhoto(input, id = "", mode = "both") {
@@ -214,7 +231,7 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
       image = await loadScanImage(file)
       if (!active.current) return
       if (mode === "price") {
-        setStatus(await fillPrice(id, makeShelfPriceImage(image)))
+        setStatus((await fillPrice(id, makeShelfPriceImage(image), true)).message)
         return
       }
       const read = await createShelfReader()
@@ -315,8 +332,13 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
   }
 
   const recording = streaming && visible
+  const latestLive = recording && queue.at(-1)?.id === latestLiveId.current ? queue.at(-1) : null
   const canCapture = Boolean(selectedStore) && !busy && !recording
-  function editPrice(id, value) { updateRow(id, { price: value, priceEdited: true, error: "" }) }
+  function editPrice(id, value) {
+    changeRows(items => items.map(row => row.id === id
+      ? { ...row, price: value, priceEdited: true, priceRevision: (row.priceRevision || 0) + 1, error: "" }
+      : row), false)
+  }
 
   return <div className="mx-auto max-w-4xl space-y-5">
     <section className="space-y-4 rounded-2xl border bg-card p-4 sm:p-6">
@@ -343,11 +365,15 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
       <div className="flex flex-wrap gap-2">
         {recording
           ? <Button size="lg" onClick={() => { setStreaming(false); setStatus("已停止扫描，可以核对并保存。") }}>停止扫描</Button>
-          : <Button size="lg" disabled={!canCapture} onClick={() => { setStatus(""); setStreaming(true) }}><ScanLine />连续扫描</Button>}
+          : <Button size="lg" disabled={!canCapture} onClick={() => { latestLiveId.current = null; retryFrame.current = null; setStatus(""); setStreaming(true) }}><ScanLine />连续扫描</Button>}
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput)}><Camera />拍价签</Button>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(galleryInput)}><Image />选照片</Button>
       </div>
-      {recording && <ShelfStream onCapture={captureLive} onStop={(message) => { setStreaming(false); setStatus(message) }} />}
+      {latestLive && <p role="status" className="text-sm">
+        条码尾号 {latestLive.code.slice(-4)} · {latestLive.price ? "含税价 ¥" + latestLive.price :
+          latestLive.priceMessage || "正在识别含税价…"}
+      </p>}
+      {recording && <ShelfStream onCapture={captureLive} onRetry={retryLivePrice} onStop={(message) => { setStreaming(false); setStatus(message) }} />}
     </section>
 
     <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">
@@ -389,7 +415,10 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
               <td className="px-1 pt-3 sm:px-2">
                 <Input aria-label={"第 " + (first + index + 1) + " 行价格"} inputMode="numeric" className="min-h-11 w-full px-2 text-base font-semibold tabular-nums" value={row.price} placeholder="输入含税价" disabled={busy === "save"} onChange={(event) => editPrice(row.id, event.target.value)} />
                 {row.price && !validShelfPrice(row.price) && <p className="text-xs text-destructive">请输入 1–100,000 的整数</p>}
-                {!row.price && row.priceMessage && <p className="text-xs text-muted-foreground">{row.priceMessage}</p>}
+                {!row.price && row.priceMessage && <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">{row.priceMessage}</p>
+                  {!recording && <Button size="sm" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput, row.id, "price")}>补拍含税价</Button>}
+                </div>}
               </td>
             </tr>
             <tr className="border-b"><td colSpan={2} className="px-1 pb-2 sm:px-2">
