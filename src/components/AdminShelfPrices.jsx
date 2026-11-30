@@ -142,7 +142,7 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
       ? { ...r, product, lookupMessage: message } : r), false)
   }
 
-  async function readPrice(canvas, priceOnly) {
+  async function readPrice(canvas, priceOnly, barcode) {
     if (!workerRef.current) {
       const loading = import("@/lib/admin-shelf-ocr.mjs").then(({ createShelfPriceWorker }) => createShelfPriceWorker())
       workerRef.current = loading
@@ -150,13 +150,13 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     }
     const worker = await workerRef.current
     const { recognizeShelfPrice } = await import("@/lib/admin-shelf-ocr.mjs")
-    return recognizeShelfPrice(worker, canvas, { priceOnly })
+    return recognizeShelfPrice(worker, canvas, { priceOnly, barcode })
   }
 
-  async function fillPrice(id, canvas, priceOnly = false) {
+  async function fillPrice(id, canvas, priceOnly = false, barcode) {
     const original = priceOnly ? rows.current.find(row => row.id === id) : null
     try {
-      const price = await readPrice(canvas, priceOnly)
+      const price = await readPrice(canvas, priceOnly, barcode)
       changeRows(items => items.map(row => {
         if (row.id !== id) return row
         const requestedRetake = original && original.price === row.price && original.priceRevision === row.priceRevision
@@ -170,46 +170,46 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     } finally { canvas.width = canvas.height = 0 }
   }
 
-  async function capture(code, image) {
+  async function capture(code, image, barcode) {
     const row = newRow(selectedStore, code)
     if (!appendScan(row)) return "此条码已在列表中，请移到下一张价签。"
-    const [, feedback] = await Promise.all([identify(row.id, code), fillPrice(row.id, makeShelfPriceImage(image))])
+    const [, feedback] = await Promise.all([identify(row.id, code), fillPrice(row.id, makeShelfPriceImage(image), false, barcode)])
     return (code || "新行") + " · " + feedback.message
   }
 
-  function captureLive(code, image) {
+  function captureLive(code, image, barcode) {
     const row = newRow(selectedStore, code)
     const jobs = liveJobs.current
     if (jobs.count >= 3) return { accepted: false, message: "前几张正在识别，请将当前价签留在框内。" }
     if (!appendScan(row)) return { accepted: true, message: "此条码已在列表中，请移到下一张价签。" }
     latestLiveId.current = row.id
     retryFrame.current = null
-    enqueueLivePrice(row, image, true)
+    enqueueLivePrice(row, image, true, barcode)
     return { accepted: true, added: true, message: code + " 已加入列表，可以扫下一张。" }
   }
 
-  function enqueueLivePrice(row, image, allowRetry) {
+  function enqueueLivePrice(row, image, allowRetry, barcode) {
     const jobs = liveJobs.current
     const frame = makeShelfPriceImage(image)
     jobs.count++
     setBusy("scan")
     jobs.tail = jobs.tail.then(async () => {
       if (!active.current) { frame.width = frame.height = 0; return }
-      const result = await fillPrice(row.id, frame)
-      if (allowRetry && result.retry && latestLiveId.current === row.id) retryFrame.current = row
+      const result = await fillPrice(row.id, frame, false, barcode)
+      if (allowRetry && result.retry && latestLiveId.current === row.id) retryFrame.current = { row, after: performance.now() + 350 }
     }).finally(() => {
       jobs.count--
       if (active.current && !jobs.count) setBusy("")
     })
   }
 
-  function retryLivePrice(code, image) {
+  function retryLivePrice(code, image, barcode) {
     const ticket = retryFrame.current
-    if (!ticket || ticket.code !== code || ticket.store.id !== selectedStore?.id || liveJobs.current.count) return
+    if (!ticket || ticket.row.code !== code || ticket.row.store.id !== selectedStore?.id || liveJobs.current.count || performance.now() < ticket.after) return
     retryFrame.current = null
-    const row = rows.current.find(item => item.id === ticket.id)
+    const row = rows.current.find(item => item.id === ticket.row.id)
     if (!row || row.code !== code || row.price || row.priceEdited || row.attempted) return
-    enqueueLivePrice(row, image, false)
+    enqueueLivePrice(row, image, false, barcode)
     return "正在用这一帧补读含税价，请稍稳一下。"
   }
 
@@ -237,6 +237,7 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
       const read = await createShelfReader()
       const result = await read(image)
       if (!active.current) return
+      if (result.multiple) { setStatus(result.message); return }
       if (mode === "code") {
         if (result.code) {
           updateRow(id, { code: result.code, product: null, lookupMessage: "" })
@@ -244,7 +245,7 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
         }
         setStatus(result.message || "已更新该行条码。")
       } else {
-        const feedback = await capture(result.code, image)
+        const feedback = await capture(result.code, image, result.barcode)
         setStatus([result.message, feedback].filter(Boolean).join(" "))
       }
     } catch (error) { if (active.current) setStatus(friendlyApiError(error)) }

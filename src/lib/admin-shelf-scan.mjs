@@ -59,9 +59,24 @@ export function classifyShelfCodes(values) {
     : "尚未读到条码。请靠近一张价签，让黑白条完整入框并等待对焦。" }
 }
 
-function decodeCanvas(reader, canvas) {
+// Keep the location in normalized frame coordinates so it survives OCR downscaling.
+function withBarcodeLocation(values, locations) {
+  const result = classifyShelfCodes(values.filter(Boolean))
+  if (!result.code) return { ...result, multiple: new Set(values.map(productCode).filter(Boolean).map(catalogGtin)).size > 1 }
+  const barcode = locations.get(result.code)
+  return barcode ? { ...result, barcode } : result
+}
+
+function decodeCanvas(reader, canvas, record) {
   try {
-    return reader.decodeFromCanvas(canvas).getText()
+    const result = reader.decodeFromCanvas(canvas)
+    const code = result.getText()
+    const points = result.getResultPoints?.()
+    if (record && points?.length >= 2) {
+      const x = points.map(p => p.getX()), y = points.map(p => p.getY())
+      record(code, Math.min(...x), Math.max(...x), Math.min(...y), Math.max(...y))
+    }
+    return code
   } catch (error) {
     if (!["NotFoundException", "ChecksumException", "FormatException"].includes(error.getKind?.())) throw error
     return ""
@@ -78,16 +93,28 @@ export async function createShelfReader() {
   let readers
   return async (canvas) => {
     let values = []
+    const locations = new Map()
+    function record(code, x0, x1, y0, y1) {
+      if (x1 - x0 < 8 || x1 - x0 < 1.4 * (y1 - y0) || !canvas.width || !canvas.height) return
+      locations.set(productCode(code), { x: x0 / canvas.width, width: (x1 - x0) / canvas.width,
+        y: (y0 + y1) / (2 * canvas.height) })
+    }
     if (detector) {
-      try { values = (await detector.detect(canvas)).map((item) => item.rawValue) }
+      try {
+        const items = await detector.detect(canvas)
+        values = items.map(item => item.rawValue)
+        for (const { boundingBox: b, rawValue, format } of items) {
+          if (b && format !== "qr_code") record(rawValue, b.x, b.x + b.width, b.y, b.y + b.height)
+        }
+      }
       catch { detector = null }
-      if (values.some(productCode)) return classifyShelfCodes(values)
+      if (values.some(productCode)) return withBarcodeLocation(values, locations)
     }
     if (!readers) {
       const { BrowserMultiFormatOneDReader, BrowserQRCodeReader } = await import("@zxing/browser")
       readers = { linear: new BrowserMultiFormatOneDReader(), qr: new BrowserQRCodeReader() }
     }
-    values.push(decodeCanvas(readers.qr, canvas), decodeCanvas(readers.linear, canvas))
+    values.push(decodeCanvas(readers.qr, canvas), decodeCanvas(readers.linear, canvas, record))
     if (!values.some(productCode)) {
       const rotated = rotateScanImage(canvas)
       try { values.push(decodeCanvas(readers.linear, rotated)) }
@@ -101,11 +128,11 @@ export async function createShelfReader() {
       const ctx = band.getContext("2d")
       for (const y of [canvas.height - band.height, 0]) {
         ctx.drawImage(canvas, 0, y, band.width, band.height, 0, 0, band.width, band.height)
-        values.push(decodeCanvas(readers.linear, band))
+        values.push(decodeCanvas(readers.linear, band, (code, x0, x1, y0, y1) => record(code, x0, x1, y + y0, y + y1)))
       }
       band.width = band.height = 0
     }
-    return classifyShelfCodes(values.filter(Boolean))
+    return withBarcodeLocation(values, locations)
   }
 }
 
@@ -135,7 +162,7 @@ export function makeShelfPriceImage(original) {
   canvas.width = Math.max(1, Math.round(original.width * scale))
   canvas.height = Math.max(1, Math.round(original.height * scale))
   const context = canvas.getContext("2d", { alpha: false })
-  context.filter = "grayscale(1) contrast(1.45)"
+  // Preserve red and black ink until the printed price rows have been located.
   context.drawImage(original, 0, 0, canvas.width, canvas.height)
   return canvas
 }

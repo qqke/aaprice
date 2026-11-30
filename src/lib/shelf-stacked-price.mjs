@@ -1,0 +1,155 @@
+import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
+
+// Printed red base price with a smaller black tax-inclusive line underneath.
+// Regions are expressed in the frame passed to OCR, not in screen coordinates.
+function crop(source, x, y, width, height, maxScale = 1) {
+  const left = Math.max(0, Math.floor(x)), top = Math.max(0, Math.floor(y))
+  const w = Math.min(source.width, Math.ceil(x + width)) - left
+  const h = Math.min(source.height, Math.ceil(y + height)) - top
+  if (w < 4 || h < 4) return
+  const out = document.createElement("canvas")
+  const scale = Math.min(maxScale, 800 / w, 480 / h)
+  out.width = Math.max(1, Math.round(w * scale)); out.height = Math.max(1, Math.round(h * scale))
+  out.getContext("2d", { alpha: false }).drawImage(source, left, top, w, h, 0, 0, out.width, out.height)
+  return { out, left, top, sx: w / out.width, sy: h / out.height }
+}
+
+function red(pixel, i) {
+  return pixel[i] - pixel[i + 1] > Math.max(21, pixel[i] * 0.14) && pixel[i] - pixel[i + 2] > 20 && pixel[i] - pixel[i + 1] > 2.1 * (pixel[i + 1] - pixel[i + 2])
+}
+
+function runs(counts, minCount, gap) {
+  const spans = []
+  let start = -1, last = -1
+  for (let i = 0; i <= counts.length; i++) {
+    if (i < counts.length && counts[i] >= minCount) {
+      if (start < 0) start = i
+      last = i
+    } else if (start >= 0 && (i - last > gap || i === counts.length)) {
+      spans.push([start, last + 1])
+      start = -1
+    }
+  }
+  return spans
+}
+
+function redPriceBands(source, area) {
+  const frame = crop(source, ...area, Math.min(1, 520 / area[2]))
+  if (!frame) return []
+  const { out, left, top, sx, sy } = frame
+  const w = out.width, h = out.height
+  const data = out.getContext("2d").getImageData(0, 0, w, h).data
+  out.width = out.height = 0
+  const row = new Uint16Array(h)
+  for (let i = 0; i < w * h; i++) if (red(data, i * 4)) row[Math.floor(i / w)]++
+  const bands = []
+  for (const [y1, y2] of runs(row, Math.max(3, w * 0.012), 1)) {
+    const height = y2 - y1
+    if (height < 4) continue
+    const col = new Uint16Array(w)
+    for (let y = y1; y < y2; y++) for (let x = 0; x < w; x++) if (red(data, (y * w + x) * 4)) col[x]++
+    for (const [x1, x2] of runs(col, 1, Math.max(3, height * 0.42))) {
+      const width = x2 - x1
+      if (width < height * 1.6 || width > height * 10 || width < 12) continue
+      bands.push({ x: left + x1 * sx, y: top + y1 * sy, w: width * sx, h: height * sy })
+    }
+  }
+  return bands.sort((a, b) => b.w * b.h - a.w * a.h)
+}
+
+function numericTokens(text) {
+  return Array.from(text.normalize("NFKC").replace(/(\d)\.(?=\d{3}(?!\d))/g, "$1,").matchAll(/(?<![\d.,])(?:\d{1,3}(?:,\d{3})+|\d{1,6})(?!\d|[.,]\d)/g),
+    m => Number(m[0].replaceAll(",", ""))).filter(n => n > 0 && n <= 100000)
+}
+
+// A lower amount must be independently read and agree with a printed base price.
+export function printedGross(baseText, lowerText) {
+  const bases = numericTokens(baseText)
+  const matches = new Set(numericTokens(lowerText).filter(gross => bases.some(net => net >= 10 && net < gross &&
+    [1.08, 1.1].some(rate => Math.abs(gross - net * rate) < 1))))
+  return matches.size === 1 ? String([...matches][0]) : ""
+}
+
+// 税込 and 円 are often set in smaller type on the same baseline. The
+// tops of the large digits locate their horizontal extent independently of their value.
+function tallDigitSpan(line) {
+  const { width: w, height: h } = line
+  const pixels = line.getContext("2d").getImageData(0, 0, w, h).data
+  const row = new Uint16Array(h)
+  const dark = (i) => (pixels[i] * 3 + pixels[i + 1] * 6 + pixels[i + 2]) / 10 < 130
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (dark((y * w + x) * 4)) row[y]++
+  const rows = runs(row, Math.max(2, w * .025), 2).sort((a, b) => b[1] - b[0] - (a[1] - a[0]))
+  if (!rows.length) return
+  const [top, bottom] = rows[0], height = bottom - top
+  let left = w, right = -1
+  for (let y = top; y < top + height * .15; y++) {
+    for (let x = 0; x < w; x++) if (dark((y * w + x) * 4)) {
+      left = Math.min(left, x); right = Math.max(right, x)
+    }
+  }
+  const col = new Uint16Array(w)
+  for (let yy = top; yy < bottom; yy++) for (let x = 0; x < w; x++) if (dark((yy * w + x) * 4)) col[x]++
+  while (left > 0 && col[left - 1]) left--
+  while (right + 1 < w && col[right + 1]) right++
+  const pad = 3
+  if (left - pad <= 10 && right + pad >= w - 10) return
+  if (right - left < height * 1.2) return
+  return crop(line, left - pad, top - 4, right - left + 2 * pad + 1, height + 8)?.out
+}
+
+async function readBand(worker, source, band) {
+  const { x, y, w, h } = band
+  const upper = crop(source, x - h * .14, y - h * .12, w + h * .28, h * 1.24, Math.min(4, 56 / h))
+  // Allow both left and right aligned gross amounts. Keep the crop within
+  // the width of this price block, including the small inset of printed digits.
+  const lower = crop(source, x - h * .32, y + h * .98, w + h * .7, h * 1.55, Math.min(4, 64 / h))
+  try {
+    if (!upper || !lower) return ""
+    const base = await worker.recognize(upper.out, { tessedit_pageseg_mode: "7" })
+    if (!numericTokens(base.data.text).length) return ""
+    const gross = await worker.recognize(lower.out, { tessedit_pageseg_mode: "7" })
+    const matched = printedGross(base.data.text, gross.data.text)
+    if (matched) return matched
+    // The small stacked 税込 legend can join the digits in single-line OCR.
+    for (const line of findShelfAmountLines(lower.out).slice(0, 2)) {
+      const digits = makeAmountLineImage(lower.out, line)
+      try {
+        const separate = await worker.recognize(digits, { tessedit_pageseg_mode: "7" })
+        const value = printedGross(base.data.text, separate.data.text)
+        if (value) return value
+        const tall = tallDigitSpan(digits)
+        if (tall) {
+          try {
+            const read = await worker.recognize(tall, { tessedit_pageseg_mode: "7" })
+            const confirmed = printedGross(base.data.text, read.data.text)
+            if (confirmed) return confirmed
+          } finally { tall.width = tall.height = 0 }
+        }
+      } finally { digits.width = digits.height = 0 }
+    }
+    return ""
+  } finally {
+    if (upper) upper.out.width = upper.out.height = 0
+    if (lower) lower.out.width = lower.out.height = 0
+  }
+}
+
+export async function readStackedShelfPrice(worker, source, barcode) {
+  const { width, height } = source
+  if (barcode) {
+    const span = barcode.width * width, end = (barcode.x + barcode.width) * width, mid = barcode.y * height
+    const bands = redPriceBands(source, [end - span * .08, mid - span * .48, span * 1.12, span * .92])
+    if (bands.length === 1) {
+      const price = await readBand(worker, source, bands[0])
+      if (price) return { price, ambiguous: false }
+      if (barcode.width < .25) return { price: "", ambiguous: true }
+    }
+  }
+  const bands = redPriceBands(source, [0, height * .38, width, height * .62])
+  // Several price blocks on the same shelf: global OCR could select a neighbour.
+  if (bands.length > 1 && bands.some(b => b !== bands[0] &&
+      Math.abs(b.x - bands[0].x) > Math.max(b.w, bands[0].w) &&
+      Math.abs(b.y - bands[0].y) < 4 * Math.max(b.h, bands[0].h))) return { price: "", ambiguous: true }
+  if (bands.length === 1) return { price: await readBand(worker, source, bands[0]), ambiguous: false }
+  return { price: "", ambiguous: false }
+}

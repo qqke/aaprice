@@ -1,3 +1,4 @@
+import { readStackedShelfPrice } from "./shelf-stacked-price.mjs"
 import { preferredShelfPrice } from "./admin-shelf-scan.mjs"
 import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
 import { appPath } from "./paths.mjs"
@@ -34,7 +35,22 @@ export async function createShelfPriceWorker() {
   }
 }
 
-export async function recognizeShelfPrice(worker, canvas, { priceOnly = false } = {}) {
+export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, barcode } = {}) {
+  if (!priceOnly) {
+    const stacked = await readStackedShelfPrice(worker, canvas, barcode)
+    if (stacked.price || stacked.ambiguous) return stacked.price
+  }
+  const gray = document.createElement("canvas")
+  gray.width = canvas.width
+  gray.height = canvas.height
+  const ctx = gray.getContext("2d", { alpha: false })
+  ctx.filter = "grayscale(1) contrast(1.45)"
+  ctx.drawImage(canvas, 0, 0)
+  try { return await readGeneralPrice(worker, gray, priceOnly) }
+  finally { gray.width = gray.height = 0 }
+}
+
+async function readGeneralPrice(worker, canvas, priceOnly) {
   const left = Math.floor(canvas.width / 2)
   const right = await worker.recognize(canvas, { rectangle: { left, top: 0, width: canvas.width - left, height: canvas.height } })
   const pair = text => preferredShelfPrice(text, { requireTaxEvidence: true })

@@ -62,19 +62,19 @@ export default function ShelfStream({ onCapture, onRetry, onStop }) {
               canvas.width = Math.max(1, Math.round(crop.width * scale))
               canvas.height = Math.max(1, Math.round(crop.height * scale))
               ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height)
-              const { code, message } = await read(canvas)
+              const { code, message, barcode } = await read(canvas)
               if (stopped) return
               if (!code) {
                 lastCode = ""
                 setMessage(message)
               } else if (lastCode !== code) {
                 interval = 150
-                const result = callbacks.current.onCapture(code, canvas)
+                const result = callbacks.current.onCapture(code, canvas, barcode)
                 if (result.accepted) lastCode = code
                 if (result.added) { count++; updatePace() }
                 setMessage(result.message)
               } else {
-                const feedback = callbacks.current.onRetry(code, canvas)
+                const feedback = callbacks.current.onRetry(code, canvas, barcode)
                 if (feedback) setMessage(feedback)
               }
             }

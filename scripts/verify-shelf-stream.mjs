@@ -23,8 +23,9 @@ export async function verifyShelfStream(page) {
       ctx.fillStyle = "black"; ctx.font = "bold 76px sans-serif"
       if (i === 41) {
         ctx.font = "bold 24px sans-serif"
-        ctx.fillStyle = "#555"
+        ctx.fillStyle = "#a52f40"
         ctx.fillText(String(3200 + 100 * i), 150, 210)
+        ctx.fillStyle = "#333"
         ctx.fillText(String(3456 + 108 * i), 165, 240)
         ctx.fillText("80452", 630, 140)
         ctx.fillStyle = "black"

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { printedGross } from "../src/lib/shelf-stacked-price.mjs"
 import { classifyShelfCodes, createShelfReader, parseShelfList, preferredShelfPrice, productCode } from "../src/lib/admin-shelf-scan.mjs"
 
 test("uses JAN from supported QR payloads without following the URL", () => {
@@ -58,4 +59,29 @@ test("OCR punctuation after yen amounts preserves printed tax pairs and excludes
   assert.equal(preferredShelfPrice("41005\n3200.\n1 3456", { requireTaxEvidence: true }), "3456")
   assert.equal(preferredShelfPrice("3,200,\n3,456.", { requireTaxEvidence: true }), "3456")
   assert.equal(preferredShelfPrice("3.456"), "")
+})
+
+test("uses only an observed lower price supported by the upper printed amount", () => {
+  for (const [net, gross, expected] of [
+    ["4,300", "4,730", "4730"], ["4,100", "4,510", "4510"], ["5,500", "6.050", "6050"],
+    ["4,100", "14510", ""], ["4,100", "", ""], ["4510", "4100", ""],
+    ["4,100", "4,428 4,510", ""],
+  ]) assert.equal(printedGross(net, gross), expected)
+})
+
+test("carries the detected linear barcode position into price matching and flags multiple products", async t => {
+  let items = [{ rawValue: "4973167383469", format: "ean_13", boundingBox: { x: 90, y: 60, width: 130, height: 20 } }]
+  const original = globalThis.BarcodeDetector
+  t.after(() => { if (original) globalThis.BarcodeDetector = original; else delete globalThis.BarcodeDetector })
+  globalThis.BarcodeDetector = class {
+    static async getSupportedFormats() { return ["ean_13"] }
+    async detect() { return items }
+  }
+  const read = await createShelfReader()
+  const frame = { width: 400, height: 200 }
+  assert.deepEqual((await read(frame)).barcode, { x: 90 / 400, y: 70 / 200, width: 130 / 400 })
+  items = [...items, { rawValue: "4973167383483" }]
+  const ambiguous = await read(frame)
+  assert.equal(ambiguous.code, "")
+  assert.equal(ambiguous.multiple, true)
 })
