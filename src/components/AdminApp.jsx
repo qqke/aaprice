@@ -1,6 +1,6 @@
 import { motion } from "motion/react"
 import { Activity, Boxes, Building2, ClipboardCopy, Coins, PackageCheck, RefreshCw, Save, ScanLine, ShieldAlert, Tags } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import AppShell, { AppLoading } from "@/components/AppShell"
 import AdminShelfPrices from "@/components/AdminShelfPrices"
@@ -230,7 +230,11 @@ export default function AdminApp() {
   const [productQuery, setProductQuery] = useState("")
   const [storeQuery, setStoreQuery] = useState("")
 
-  const refresh = async (silent = false) => {
+  const [loadErrors, setLoadErrors] = useState([])
+  const [retrying, setRetrying] = useState(false)
+  const refreshVersion = useRef(0)
+  const refresh = async (silent = false, retryLabels = null) => {
+    const version = ++refreshVersion.current
     if (!silent) setLoading(true)
     try {
       const activeSession = await getSession()
@@ -239,31 +243,44 @@ export default function AdminApp() {
       const activeProfile = await fetchCurrentProfile()
       setProfile(activeProfile)
       if (activeProfile.role !== "admin") return
-      const results = await Promise.allSettled([
-        searchProducts("", 500, { curated: false }), searchStores("", 500), fetchRecentPrices(100), fetchPendingPriceSubmissions(100), fetchProductSubmissions(100), adminFetchProfiles(100), fetchAppSettings(), adminFetchTelemetrySummary({ days: telemetryDays }), adminFetchTelemetryRecent({ limit: 30 }), adminFetchPriceHealth({ days: 30, limit: 20 }), adminFetchCommercialOffers(), adminFetchPriceAlertSummary({ days: 7 }), adminFetchMembershipReadiness({ days: 30 }), adminFetchAffiliateReports({ days: 180 }), adminFetchCommercialCandidates({ days: 90, limit: 50 }), adminFetchCommercialValidation({ days: 30 }),
-      ])
-      const value = (index, fallback) => results[index].status === "fulfilled" ? results[index].value : fallback
-      setProducts(value(0, silent ? products : []))
-      setStores(value(1, silent ? stores : []))
-      setPrices(value(2, silent ? prices : []))
-      setPriceReviews(value(3, silent ? priceReviews : []))
-      setProductReviews(value(4, silent ? productReviews : []))
-      setProfiles(value(5, silent ? profiles : []))
-      setSettings(value(6, silent ? settings : {}))
-      setTelemetry(value(7, silent ? telemetry : {}))
-      setTelemetryRecent(value(8, silent ? telemetryRecent : []))
-      setPriceHealth(value(9, silent ? priceHealth : {}))
-      setCommercialOffers(value(10, silent ? commercialOffers : []))
-      setPriceAlertHealth(value(11, silent ? priceAlertHealth : {}))
-      setMembershipReadiness(value(12, silent ? membershipReadiness : {}))
-      setAffiliateReports(value(13, silent ? affiliateReports : {}))
-      setCommercialCandidates(value(14, silent ? commercialCandidates : []))
-      setCommercialValidation(value(15, silent ? commercialValidation : {}))
-      if (results.some(({ status }) => status === "rejected")) setStatus("部分后台数据加载失败，可刷新重试；已加载的功能仍可使用。")
+      const resources = [
+        ["商品目录", () => searchProducts("", 500, { curated: false }), setProducts],
+        ["门店目录", () => searchStores("", 500), setStores],
+        ["最新报价", () => fetchRecentPrices(100), setPrices],
+        ["价格审核", () => fetchPendingPriceSubmissions(100), setPriceReviews],
+        ["商品审核", () => fetchProductSubmissions(100), setProductReviews],
+        ["用户资料", () => adminFetchProfiles(100), setProfiles],
+        ["业务设置", () => fetchAppSettings(), setSettings],
+        ["使用统计", () => adminFetchTelemetrySummary({ days: telemetryDays }), setTelemetry],
+        ["最近使用记录", () => adminFetchTelemetryRecent({ limit: 30 }), setTelemetryRecent],
+        ["报价质量", () => adminFetchPriceHealth({ days: 30, limit: 20 }), setPriceHealth],
+        ["商业报价", () => adminFetchCommercialOffers(), setCommercialOffers],
+        ["价格提醒", () => adminFetchPriceAlertSummary({ days: 7 }), setPriceAlertHealth],
+        ["会员统计", () => adminFetchMembershipReadiness({ days: 30 }), setMembershipReadiness],
+        ["成交与佣金", () => adminFetchAffiliateReports({ days: 180 }), setAffiliateReports],
+        ["商业候选商品", () => adminFetchCommercialCandidates({ days: 90, limit: 50 }), setCommercialCandidates],
+        ["商业验证", () => adminFetchCommercialValidation({ days: 30 }), setCommercialValidation],
+      ].filter(([label]) => !retryLabels || retryLabels.includes(label))
+      const results = await Promise.allSettled(resources.map(([, load]) => load()))
+      if (version !== refreshVersion.current) return
+      const errors = []
+      results.forEach((result, index) => {
+        const [label, , apply] = resources[index]
+        if (result.status === "fulfilled") apply(result.value)
+        else errors.push({ label, message: friendlyApiError(result.reason) })
+      })
+      setLoadErrors(errors)
     } catch (error) { setStatus(friendlyApiError(error)) } finally { if (!silent) setLoading(false) }
   }
 
   useEffect(() => { refresh() }, [])
+
+  async function retryFailed() {
+    if (busy || retrying) return
+    setRetrying(true)
+    try { await refresh(true, loadErrors.map(({ label }) => label)) }
+    finally { setRetrying(false) }
+  }
 
   const act = async (work, success) => {
     if (busy) return false
@@ -379,10 +396,16 @@ export default function AdminApp() {
           setTab(value)
         }} aria-selected={tab === value} aria-controls={`admin-panel-${value}`}><Icon /> {label}</Button>)}</nav>
         {status && <div className="mt-6 rounded-xl border bg-card px-4 py-3 text-sm" role="status">{status}</div>}
+        {loadErrors.length > 0 && <div className="mt-4 rounded-xl border px-4 py-3 text-sm">
+          <details><summary className="cursor-pointer">未加载：{loadErrors.map(({ label }) => label).join("、")}</summary>
+            <ul className="mt-2 space-y-1">{loadErrors.map(({ label, message }) => <li key={label}>{label}：{message}</li>)}</ul>
+          </details>
+          <Button variant="link" size="sm" disabled={busy || retrying} onClick={retryFailed}>{retrying ? "正在重试…" : "重试未加载的数据"}</Button>
+        </div>}
         {tab !== "shelf" && <div className="mt-8 grid grid-cols-2 gap-x-6 gap-y-5 border-b pb-8 lg:grid-cols-5" aria-label="运营待办概览">{operations.map(([label, value, target]) => <button type="button" key={label} onClick={() => setTab(target)} className="min-h-16 border-t pt-3 text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><span className="block text-xs text-muted-foreground">{label}</span><span className="mt-1 block font-mono text-2xl font-semibold">{value}</span></button>)}</div>}
 
         {shelfPricesOpened && <div id="admin-panel-shelf" role="tabpanel" aria-labelledby="admin-tab-shelf" hidden={tab !== "shelf"} className="mt-6">
-          <AdminShelfPrices key={session.user.id} userId={session.user.id} visible={tab === "shelf"} onSaved={() => fetchRecentPrices(100).then(setPrices).catch((error) => setStatus(friendlyApiError(error)))} />
+          <AdminShelfPrices key={session.user.id} userId={session.user.id} loadedStores={stores} visible={tab === "shelf"} onSaved={() => fetchRecentPrices(100).then(setPrices).catch((error) => setStatus(friendlyApiError(error)))} />
         </div>}
 
         {tab === "review" && <motion.div id="admin-panel-review" role="tabpanel" aria-labelledby="admin-tab-review" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="mt-10 grid gap-12 lg:grid-cols-2">

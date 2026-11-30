@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react"
-import { Camera, Image, Plus, Save, ScanLine } from "lucide-react"
+import { Camera, Image, Plus, Save, ScanLine, LocateFixed } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import ShelfStream from "@/components/ShelfStream"
-import { adminUpsertPrice, fetchProductByBarcode, fetchShelfProducts, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError, searchStores } from "@/lib/aprice-api.mjs"
-import { readLocation } from "@/lib/location.mjs"
+import { adminUpsertPrice, fetchProductByBarcode, fetchShelfProducts, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError } from "@/lib/aprice-api.mjs"
+import useStoreSearch from "@/components/useStoreSearch"
+import { isOnlineStore } from "@/lib/products.mjs"
+import { readLocation, requestLocation } from "@/lib/location.mjs"
 import { loadScanImage } from "@/lib/barcode-scanner.mjs"
 import { mergeShelfEntries, quoteKey, readyShelfRows, readShelfDraft, saveShelfChunks, shelfPageSize, storeShelfDraft } from "@/lib/shelf-throughput.mjs"
 import { createShelfReader, makeShelfPriceImage, parseShelfList, productCode, recentShelfStore, shelfBatchState, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
@@ -14,11 +16,16 @@ function newRow(store, code = "", price = "") {
     priceEdited: Boolean(price), attempted: false, error: "", lookupMessage: "", collectedAt: new Date().toISOString() }
 }
 
-export default function AdminShelfPrices({ userId, visible, onSaved }) {
+export default function AdminShelfPrices({ userId, loadedStores, visible, onSaved }) {
   const manualStore = useRef(false)
   const [storeId, setStoreId] = useState(() => recentShelfStore(userId))
   const [rememberedStore, setRememberedStore] = useState(null)
-  const [stores, setStores] = useState([])
+  const storeSelect = useRef(null)
+  const locationAttempt = useRef(0)
+  const [location, setLocation] = useState(readLocation)
+  const [locating, setLocating] = useState(false)
+  const [waitingForStore, setWaitingForStore] = useState(false)
+  const [cameraStatus, setCameraStatus] = useState("")
   const [query, setQuery] = useState("")
   const [storeStatus, setStoreStatus] = useState("")
   const [queue, setQueue] = useState(() => readShelfDraft(userId))
@@ -41,7 +48,14 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
   const latestLiveId = useRef(null)
   const retryFrame = useRef(null)
   const liveJobs = useRef({ count: 0, tail: Promise.resolve() })
-  useEffect(() => { if (!visible) setStreaming(false) }, [visible])
+  useEffect(() => {
+    if (!visible) {
+      locationAttempt.current++
+      setLocating(false)
+      setStreaming(false)
+      setWaitingForStore(false)
+    }
+  }, [visible])
 
   function persistDraft() {
     clearTimeout(draftTimer.current)
@@ -95,40 +109,76 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
     const recent = recentShelfStore(userId)
     if (recent) {
       fetchStoresByIds([recent]).then(([store]) => {
-        if (!current) return
-        if (store) setRememberedStore(selected => selected || store)
+        if (!current || manualStore.current) return
+        if (store && !isOnlineStore(store)) setRememberedStore(selected => selected || store)
         else setStoreId((selected) => selected === recent ? "" : selected)
       }).catch((error) => { if (current) setStoreStatus(friendlyApiError(error)) })
     }
     return () => { current = false }
   }, [userId])
 
+  const storeSearch = useStoreSearch(query, { enabled: visible, location, physicalOnly: true })
+  const cachedMatches = useMemo(() => {
+    if (!storeSearch.error) return []
+    const term = query.trim().normalize("NFKC").toLowerCase()
+    return loadedStores.filter(store => !isOnlineStore(store) && [store.name, store.chain_name, store.pref, store.city, store.address]
+      .some(value => String(value || "").normalize("NFKC").toLowerCase().includes(term))).slice(0, 100)
+  }, [storeSearch.error, loadedStores, query])
+  const stores = storeSearch.error ? cachedMatches : storeSearch.rows
   useEffect(() => {
-    let current = true
-    const timer = setTimeout(async () => {
-      try {
-        const location = readLocation()
-        const rows = await searchStores(query, 30, 0, { physicalOnly: true, location })
-        if (current) {
-          setStores(rows)
-          const nearest = rows[0]
-          if (!query && location && !manualStore.current && nearest?.lat != null && nearest.lng != null) {
-            setStoreId(nearest.id)
-            setRememberedStore(nearest)
-          }
-          setStoreStatus(rows.length ? "" : "未找到门店，请试试店名、城市或地址。")
-        }
-      } catch (error) {
-        if (current) setStoreStatus(friendlyApiError(error))
-      }
-    }, 250)
-    return () => { current = false; clearTimeout(timer) }
-  }, [query])
+    const nearest = stores[0]
+    if (!storeSearch.error && !query && location && !manualStore.current && nearest?.lat != null && nearest.lng != null) {
+      setStoreId(nearest.id)
+      setRememberedStore(nearest)
+    }
+  }, [query, location, stores, storeSearch.error])
+
+  async function locateStore() {
+    const attempt = ++locationAttempt.current
+    manualStore.current = true
+    setStoreId("")
+    setLocating(true)
+    setStoreStatus("")
+    try {
+      const coords = await requestLocation()
+      if (!active.current || attempt !== locationAttempt.current) return
+      manualStore.current = false
+      setQuery("")
+      setLocation(coords)
+    } catch (error) {
+      if (active.current && attempt === locationAttempt.current) setStoreStatus(friendlyApiError(error))
+    } finally {
+      if (active.current && attempt === locationAttempt.current) setLocating(false)
+    }
+  }
 
   const selectedStore = stores.find(({ id }) => id === storeId)
     || (rememberedStore?.id === storeId ? rememberedStore : null)
   const storeOptions = selectedStore && !stores.some(({ id }) => id === storeId) ? [selectedStore, ...stores] : stores
 
+  function startStream() {
+    locationAttempt.current++
+    setLocating(false)
+    manualStore.current = true
+    latestLiveId.current = null
+    retryFrame.current = null
+    setCameraStatus("")
+    setWaitingForStore(false)
+    setStreaming(true)
+  }
+
+  useEffect(() => {
+    if (visible && waitingForStore && selectedStore && !busy) startStream()
+  }, [visible, waitingForStore, selectedStore, busy])
+
+  function requestScan() {
+    if (selectedStore) startStream()
+    else {
+      setCameraStatus("")
+      setWaitingForStore(true)
+      storeSelect.current?.focus()
+    }
+  }
 
   async function identify(id, raw) {
     const code = productCode(raw)
@@ -346,10 +396,17 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
       <h2 className="text-xl font-semibold">价签快速录价</h2>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="space-y-1 text-sm font-medium"><span>搜索门店</span>
-          <Input type="search" className="min-h-11 text-base" value={query} disabled={Boolean(busy) || recording} placeholder="店名、城市或地址" onChange={(event) => setQuery(event.target.value)} />
+          <Input type="search" className="min-h-11 text-base" value={query} disabled={Boolean(busy) || recording} placeholder="店名、城市或地址" maxLength={200} onChange={(event) => {
+            locationAttempt.current++
+            setLocating(false)
+            setQuery(event.target.value)
+          }} />
         </label>
         <label className="space-y-1 text-sm font-medium"><span>录价门店</span>
-          <select className="min-h-11 w-full rounded-lg border bg-background px-3 text-base" value={selectedStore?.id || ""} disabled={Boolean(busy) || recording} onChange={(event) => {
+          <select ref={storeSelect} aria-describedby={waitingForStore ? "shelf-store-hint" : undefined} className="min-h-11 w-full rounded-lg border bg-background px-3 text-base" value={selectedStore?.id || ""} disabled={Boolean(busy) || recording} onChange={(event) => {
+            locationAttempt.current++
+            setLocating(false)
+            setStoreStatus("")
             manualStore.current = true
             const store = storeOptions.find(({ id }) => id === event.target.value)
             setStoreId(event.target.value)
@@ -360,21 +417,30 @@ export default function AdminShelfPrices({ userId, visible, onSaved }) {
           </select>
         </label>
       </div>
+      {waitingForStore && <div className="flex flex-wrap items-center gap-2">
+        <p id="shelf-store-hint" role="status" className="text-sm font-medium">请选择录价门店，选好后会自动打开相机。</p>
+        <Button size="sm" variant="ghost" onClick={() => setWaitingForStore(false)}>取消扫描</Button>
+      </div>}
+      {!recording && <Button size="sm" variant="outline" disabled={Boolean(busy) || locating} onClick={locateStore}><LocateFixed />{locating ? "正在定位…" : "定位最近门店"}</Button>}
+      {storeSearch.error ? <div className="text-sm" role="status">门店搜索失败：{storeSearch.error} {cachedMatches.length > 0 && "可从已加载的门店中手动选择。"} <Button size="sm" variant="link" onClick={storeSearch.retry}>重试门店搜索</Button></div>
+        : storeSearch.busy ? <p className="text-xs text-muted-foreground" role="status">正在查询门店…</p>
+        : !stores.length && <p className="text-xs text-muted-foreground">未找到门店，请试试店名、城市或地址。</p>}
       {storeStatus && <p className="text-xs text-muted-foreground" role="status">{storeStatus}</p>}
       <input type="file" accept="image/*" capture="environment" hidden ref={cameraInput} onChange={scanPhoto} />
       <input type="file" accept="image/*" hidden ref={galleryInput} onChange={scanPhoto} />
       <div className="flex flex-wrap gap-2">
         {recording
-          ? <Button size="lg" onClick={() => { setStreaming(false); setStatus("已停止扫描，可以核对并保存。") }}>停止扫描</Button>
-          : <Button size="lg" disabled={!canCapture} onClick={() => { latestLiveId.current = null; retryFrame.current = null; setStatus(""); setStreaming(true) }}><ScanLine />连续扫描</Button>}
+          ? <Button size="lg" onClick={() => { setStreaming(false); setCameraStatus("已停止扫描，可以核对并保存。") }}>停止扫描</Button>
+          : <Button size="lg" disabled={Boolean(busy)} onClick={requestScan}><ScanLine />连续扫描</Button>}
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput)}><Camera />拍价签</Button>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(galleryInput)}><Image />选照片</Button>
       </div>
+      {cameraStatus && <p role="status" className="text-sm">{cameraStatus}</p>}
       {latestLive && <p role="status" className="text-sm">
         条码尾号 {latestLive.code.slice(-4)} · {latestLive.price ? "含税价 ¥" + latestLive.price :
           latestLive.priceMessage || "正在识别含税价…"}
       </p>}
-      {recording && <ShelfStream onCapture={captureLive} onRetry={retryLivePrice} onStop={(message) => { setStreaming(false); setStatus(message) }} />}
+      {recording && <ShelfStream onCapture={captureLive} onRetry={retryLivePrice} onStop={(message) => { setStreaming(false); setCameraStatus(message) }} />}
     </section>
 
     <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">

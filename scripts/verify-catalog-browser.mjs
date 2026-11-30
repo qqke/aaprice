@@ -60,7 +60,7 @@ try {
   const exposures = []
   const storeCalls = []
   const savedPrices = []
-  let releaseOldStore, failStoreSearch = false
+  let releaseOldStore, failStoreSearch = false, failAdminTelemetry = true, failShelfStores = true
   await page.route("**/rest/v1/**", async route => {
     const request = route.request(), url = new URL(request.url()), body = request.postDataJSON()
     const table = url.pathname.split("/").at(-1)
@@ -90,6 +90,8 @@ try {
     }
     if (table === "user_price_logs" && request.method() === "POST") { savedPrices.push(body); return route.fulfill({ json: [{ id: "isolated-price", ...body }] }) }
     if (table === "register_scanned_product") { registrations++; stubRegistered = true; return route.fulfill({ json: scannedStub() }) }
+    if (adminFixture && failAdminTelemetry && table === "admin_fetch_telemetry_summary") return route.fulfill({ status: 503, json: { message: "统计服务暂不可用" } })
+    if (adminFixture && failShelfStores && table === "search_public_stores" && body.payload.physical_only) return route.fulfill({ status: 503, json: { message: "门店查询暂不可用" } })
     if (adminFixture && table === "profiles") return route.fulfill({ json: [{ id: fixtureUserId, role: "admin", full_name: "隔离管理员" }] })
     if (adminFixture && table === "product_submissions") return route.fulfill({ json: stubCompleted ? [] : [{ id: "stub-review", barcode: missingJan, name: `待完善商品 · JAN ${missingJan}`, promoted_product_id: missingJan }] })
     if (table === "admin_complete_scanned_product") { assert.equal(body.payload.id, missingJan); assert.equal(body.payload.name, "已完善测试商品"); stubCompleted = true; return route.fulfill({ json: scannedStub() }) }
@@ -382,6 +384,7 @@ try {
   await page.getByRole("searchbox", { name: "搜索门店", exact: true }).fill("")
   await page.getByRole("option", { name: /默认门店/ }).waitFor({ state: "attached" })
   assert.equal(await page.getByLabel("门店", { exact: true }).inputValue(), "remote-store", "manual store must survive nearest results")
+  await page.evaluate(() => sessionStorage.removeItem("aprice:location"))
   adminFixture = true
   accountFixtures = false
   await page.goto(origin + "/admin/")
@@ -398,6 +401,35 @@ try {
   const batchSave = page.getByRole("button", { name: "全部保存" })
   await page.locator('[data-save-state="empty"]').waitFor()
   assert.ok(await batchSave.isDisabled())
+  await page.getByText("未加载：使用统计", { exact: true }).click()
+  await page.getByText("使用统计：统计服务暂不可用", { exact: true }).waitFor()
+  const scanButton = page.getByRole("button", { name: "连续扫描", exact: true })
+  const shop = page.getByLabel("录价门店")
+  assert.equal(await shop.inputValue(), "")
+  await scanButton.click()
+  await page.getByText("请选择录价门店，选好后会自动打开相机。").waitFor()
+  await page.getByText(/可从已加载的门店中手动选择/).waitFor()
+  await shop.selectOption("default-store")
+  await page.getByText(/^相机权限未开启/).waitFor()
+  assert.ok(await scanButton.isEnabled())
+  failAdminTelemetry = false
+  const beforeRetry = storeCalls.length
+  await page.getByRole("button", { name: "重试未加载的数据" }).click()
+  await page.getByText("未加载：使用统计", { exact: true }).waitFor({ state: "detached" })
+  assert.equal(storeCalls.length, beforeRetry, "retry only the failed resource")
+  failShelfStores = false
+  await page.getByRole("button", { name: "重试门店搜索" }).click()
+  await page.getByRole("button", { name: "重试门店搜索" }).waitFor({ state: "detached" })
+  await shop.selectOption("")
+  await scanButton.click()
+  await page.getByRole("button", { name: "取消扫描" }).click()
+  await page.evaluate(() => Object.defineProperty(navigator.geolocation, "getCurrentPosition", {
+    configurable: true, value: success => success({ coords: { latitude: 35.7, longitude: 139.7 } }),
+  }))
+  await page.getByRole("button", { name: "定位最近门店" }).click()
+  await page.waitForFunction(() => document.querySelector("#admin-panel-shelf select")?.value === "default-store")
+  assert.ok(await scanButton.isEnabled(), "cancelled scan must stay idle")
+  assert.ok(storeCalls.some(payload => payload.physical_only && payload.lat === 35.7))
   await page.getByLabel("录价门店").selectOption("default-store")
   await page.getByRole("button", { name: "添加一行" }).click()
   await page.locator('[data-save-state="invalid-code"][data-blocking-row="1"]').waitFor()
