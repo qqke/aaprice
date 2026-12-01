@@ -59,8 +59,10 @@ export default function ShelfStream({ onCapture, onRetry, onStop }) {
               video.getBoundingClientRect(), guideRef.current.getBoundingClientRect())
             if (crop && video.readyState >= 2) {
               const scale = Math.min(1, 1440 / Math.max(crop.width, crop.height))
-              canvas.width = Math.max(1, Math.round(crop.width * scale))
-              canvas.height = Math.max(1, Math.round(crop.height * scale))
+              const width = Math.max(1, Math.round(crop.width * scale))
+              const height = Math.max(1, Math.round(crop.height * scale))
+              if (canvas.width !== width) canvas.width = width
+              if (canvas.height !== height) canvas.height = height
               ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height)
               const { code, message, barcode } = await read(canvas)
               if (stopped) return

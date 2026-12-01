@@ -97,6 +97,34 @@ function tallDigitSpan(line) {
   return crop(line, left - pad, top - 4, right - left + 2 * pad + 1, height + 8)?.out
 }
 
+async function readPricePair(worker, upper, lower) {
+  const line = findShelfAmountLines(lower)[0]
+  if (!line) return ""
+  const digits = makeAmountLineImage(lower, line)
+  const tall = tallDigitSpan(digits)
+  const gross = tall || digits
+  const pair = document.createElement("canvas")
+  try {
+    const gap = 10
+    pair.width = Math.max(upper.width, gross.width) + 2 * gap
+    pair.height = upper.height + gross.height + 3 * gap
+    const ctx = pair.getContext("2d", { alpha: false })
+    ctx.fillStyle = "white"
+    ctx.fillRect(0, 0, pair.width, pair.height)
+    ctx.drawImage(upper, gap, gap)
+    ctx.drawImage(gross, gap, upper.height + 2 * gap)
+    const { data } = await worker.recognize(pair, { tessedit_pageseg_mode: "6" }, { blocks: true, text: true })
+    const lines = data.blocks?.flatMap(block => block.paragraphs.flatMap(paragraph => paragraph.lines)) || []
+    // Both readings must come from their own crop, even if OCR wraps a line.
+    const split = upper.height + 1.5 * gap
+    if (lines.length !== 2 || lines[0].bbox.y1 > split || lines[1].bbox.y0 < split) return ""
+    return printedGross(lines[0].text, lines[1].text)
+  } finally {
+    digits.width = digits.height = pair.width = pair.height = 0
+    if (tall) tall.width = tall.height = 0
+  }
+}
+
 async function readBand(worker, source, band) {
   const { x, y, w, h } = band
   const upper = crop(source, x - h * .14, y - h * .12, w + h * .28, h * 1.24, Math.min(4, 56 / h))
@@ -105,6 +133,8 @@ async function readBand(worker, source, band) {
   const lower = crop(source, x - h * .32, y + h * .98, w + h * .7, h * 1.55, Math.min(4, 64 / h))
   try {
     if (!upper || !lower) return ""
+    const pair = await readPricePair(worker, upper.out, lower.out)
+    if (pair) return pair
     const base = await worker.recognize(upper.out, { tessedit_pageseg_mode: "7" })
     if (!numericTokens(base.data.text).length) return ""
     const gross = await worker.recognize(lower.out, { tessedit_pageseg_mode: "7" })

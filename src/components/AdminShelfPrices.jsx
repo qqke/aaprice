@@ -157,6 +157,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const storeOptions = selectedStore && !stores.some(({ id }) => id === storeId) ? [selectedStore, ...stores] : stores
 
   function startStream() {
+    void getWorker().catch(() => {})
     locationAttempt.current++
     setLocating(false)
     manualStore.current = true
@@ -263,6 +264,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   function openPhoto(input, id = "", mode = "both") {
     photoTarget.current = { id, mode }
     input.current.click()
+    if (mode !== "code") void getWorker().catch(() => {})
   }
 
   async function scanPhoto(event) {
@@ -293,23 +295,25 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         return
       }
       const { readShelfPhoto } = await import("@/lib/shelf-photo.mjs")
+      const added = []
       const { entries, ocrFailed, unreadRegions } = await readShelfPhoto(image, read, getWorker, (index, total) => {
         if (active.current) setStatus(`正在识别第 ${index} / ${total} 个价签区域…`)
-      })
-      if (!active.current) return
-      const added = []
-      for (const { code, price } of entries) {
+      }, ({ code, price }) => {
+        if (!active.current) return
         const row = newRow(selectedStore, code, price)
         row.priceEdited = false
-        if (appendScan(row)) added.push(row)
-      }
+        if (appendScan(row)) {
+          added.push(row)
+          if (code) void identify(row.id, code)
+        }
+      })
+      if (!active.current) return
       let message = entries.length ? `照片已新增 ${added.length} 行。` : "未能确认条码或含税价，请裁剪到一张清晰价签后重试。"
       if (added.length < entries.length) message += ` 已跳过 ${entries.length - added.length} 行重复条码。`
       if (added.some(row => !row.code || !row.price)) message += " 请补全缺少的条码或含税价。"
       if (entries.length && unreadRegions) message += ` 另有 ${unreadRegions} 个疑似价签区域未读清，请核对原图。`
       if (ocrFailed) message += " OCR 暂不可用，可重试或手填。"
       setStatus(message)
-      await Promise.all(added.filter(row => row.code).map(row => identify(row.id, row.code)))
     } catch (error) { if (active.current) setStatus(friendlyApiError(error)) }
     finally {
       if (image) image.width = image.height = 0

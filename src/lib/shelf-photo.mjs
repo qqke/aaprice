@@ -125,7 +125,7 @@ async function readPhotoCode(source, box, read, getWorker) {
   return ""
 }
 
-export async function readShelfPhoto(source, read, getWorker, onProgress = () => {}) {
+export async function readShelfPhoto(source, read, getWorker, onProgress = () => {}, onEntry = () => {}) {
   const boxes = findPhotoBarcodes(source)
   const entries = []
   const frame = makeShelfPriceImage(source)
@@ -148,7 +148,11 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
       } catch { ocrFailed = true }
       // Ignore unrecognised texture. A verified nearby price can still be
       // recovered as an editable row when the printed JAN is unreadable.
-      if (code || price) entries.push({ code, price })
+      if (code || price) {
+        const entry = { code, price }
+        entries.push(entry)
+        if (boxes.length > 1) onEntry(entry)
+      }
     }
     if (boxes.length <= 1 && (!entries[0]?.code || !entries[0]?.price)) {
       // A single tag may use a QR, a rotated JAN, or a different price layout.
@@ -165,6 +169,7 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
         if (!entries.length && (row.code || row.price)) entries.push(row)
       }
     }
+    if (boxes.length <= 1 && entries.length) onEntry(entries[0])
     return { entries, ocrFailed, unreadRegions: Math.max(0, boxes.length - entries.length) }
   } finally { frame.width = frame.height = 0 }
 }

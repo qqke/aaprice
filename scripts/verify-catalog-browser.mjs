@@ -449,8 +449,27 @@ try {
   assert.equal(await page.getByRole("textbox", { name: /^第 .* 行条码$/ }).count(), 0)
   if (process.env.SHELF_PHOTO_FIXTURE) {
     const expected = JSON.parse(process.env.SHELF_PHOTO_EXPECTED)
+    await page.evaluate(count => {
+      const panel = document.querySelector("#admin-panel-shelf")
+      panel.addEventListener("change", () => {
+        const start = performance.now()
+        const times = window.photoTimings = {}
+        const observer = new MutationObserver(() => {
+          const rows = panel.querySelectorAll('input[aria-label$="行价格"]').length
+          if (rows) times.first ??= performance.now() - start
+          if (rows >= count) {
+            times.all = performance.now() - start
+            observer.disconnect()
+          }
+        })
+        observer.observe(panel, { childList: true, subtree: true })
+      }, { once: true, capture: true })
+    }, expected.length)
     await selectShelfPhoto(process.env.SHELF_PHOTO_FIXTURE)
     await page.getByText("照片已新增 " + expected.length + " 行。", { exact: true }).waitFor({ timeout: 120000 })
+    const times = await page.evaluate(() => window.photoTimings)
+    if (expected.length > 1) assert.ok(times.first + 1 < times.all, "completed photo rows should appear progressively")
+    console.log("Photo picker first / all rows (ms):", Math.round(times.first), Math.round(times.all))
     for (const [i, [code, price]] of expected.entries()) {
       assert.equal(await page.getByLabel("第 " + (i+1) + " 行条码", { exact: true }).inputValue(), code)
       assert.equal(await page.getByLabel("第 " + (i+1) + " 行价格", { exact: true }).inputValue(), price)
