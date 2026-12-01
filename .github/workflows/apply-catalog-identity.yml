@@ -1,9 +1,11 @@
-name: Apply catalog identity migration
+name: Apply catalog and admin price migrations
 on:
   push:
     branches: [main]
     paths:
       - supabase/migrations/20261119062150_canonical_catalog_and_click_reporting.sql
+      - supabase/migrations/20261201141943_restore_admin_upsert_price.sql
+      - supabase/checks/admin_upsert_price.sql
       - .github/workflows/apply-catalog-identity.yml
   workflow_dispatch:
 
@@ -23,7 +25,7 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: 2.117.0
-      - name: Apply and verify only the catalog migration
+      - name: Apply and verify catalog and admin price migrations
         env:
           DATABASE_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
@@ -41,7 +43,9 @@ jobs:
           fi
           mkdir -p "$work/supabase/migrations"
           cp "$migration" "$work/$migration"
+          cp supabase/migrations/20261201141943_restore_admin_upsert_price.sql "$work/supabase/migrations/"
           supabase db push --workdir "$work" "${target[@]}" --skip-vault --yes
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/checks/admin_upsert_price.sql
           supabase db query --workdir "$work" "${target[@]}" "select 'public.products_catalog_gtin_uidx'::regclass as unique_index, public.catalog_gtin('96385074') = public.catalog_gtin('00000096385074') as matches"
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           with collisions as (
@@ -51,3 +55,20 @@ jobs:
           )
           select count(*) as historical_groups, coalesce(sum(rows_per_key),0) as historical_products from collisions;
           SQL
+      - name: Verify the Data API resolves the RPC and denies anonymous calls
+        env:
+          PUBLIC_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          endpoint=https://tplkpguxlvrhxassyjfm.supabase.co/rest/v1/rpc/admin_upsert_price
+          for attempt in {1..10}; do
+            status=$(curl -sS -o "$RUNNER_TEMP/price-rpc.json" -w '%{http_code}' \
+              -H "apikey: $PUBLIC_KEY" -H 'Content-Type: application/json' \
+              --data '{"payload":{}}' "$endpoint")
+            code=$(jq -r '.code // empty' "$RUNNER_TEMP/price-rpc.json")
+            if [[ "$status" =~ ^40[13]$ && "$code" == 42501 ]]; then exit 0; fi
+            if [[ "$code" != PGRST202 ]]; then break; fi
+            sleep 2
+          done
+          echo "::error::Unexpected RPC response (HTTP $status, code $code)"
+          exit 1
