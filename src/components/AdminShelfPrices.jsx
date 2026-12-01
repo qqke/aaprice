@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react"
-import { Camera, Image, Plus, Save, ScanLine, LocateFixed } from "lucide-react"
+import { Fragment, useLayoutEffect, useEffect, useMemo, useRef, useState } from "react"
+import { Camera, Image, Store, Plus, Save, ScanLine, LocateFixed } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import ShelfStream from "@/components/ShelfStream"
@@ -352,6 +352,23 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const currentPage = Math.min(page, lastPage)
   const first = currentPage * shelfPageSize
 
+  const [focusTarget, setFocusTarget] = useState(null)
+  function focusRow(index, field) {
+    const row = rows.current[index]
+    if (!row) return
+    setPage(Math.floor(index / shelfPageSize))
+    setFocusTarget({ id: row.id, field })
+  }
+  useLayoutEffect(() => {
+    if (!focusTarget) return
+    const container = document.getElementById("shelf-row-" + focusTarget.id)
+    const input = container?.querySelector(`[data-field="${focusTarget.field}"]:not(:disabled)`)
+    const target = input || container
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block: "center" })
+    setFocusTarget(null)
+  }, [focusTarget])
+
   async function saveQueue(validOnly = false) {
     if (working.current || liveJobs.current.count || streaming || busy) return
     const source = validOnly ? readyShelfRows(rows.current) : rows.current
@@ -407,10 +424,11 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       : row), false)
   }
 
-  return <div className="mx-auto max-w-4xl space-y-5">
-    <section className="space-y-4 rounded-2xl border bg-card p-4 sm:p-6">
-      <h2 className="text-xl font-semibold">价签快速录价</h2>
-      <div className="grid gap-3 sm:grid-cols-2">
+  return <div className="grid items-start gap-4 xl:grid-cols-[minmax(18rem,0.8fr)_minmax(0,1.5fr)]">
+    <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-5 xl:sticky xl:top-4">
+      <h2 className="flex items-center gap-2 text-lg font-semibold"><ScanLine aria-hidden="true" className="size-5 text-primary" />价签快速录价</h2>
+      {recording && <p className="flex items-center gap-2 text-sm"><Store className="size-4 shrink-0 text-primary" />{selectedStore?.name}</p>}
+      <div className={recording ? "hidden" : "grid gap-2 sm:grid-cols-2 xl:grid-cols-1"}>
         <label className="space-y-1 text-sm font-medium"><span>搜索门店</span>
           <Input type="search" className="min-h-11 text-base" value={query} disabled={Boolean(busy) || recording} placeholder="店名、城市或地址" maxLength={200} onChange={(event) => {
             locationAttempt.current++
@@ -444,14 +462,15 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       {storeStatus && <p className="text-xs text-muted-foreground" role="status">{storeStatus}</p>}
       <input type="file" accept="image/*" capture="environment" hidden ref={cameraInput} onChange={scanPhoto} />
       <input type="file" accept="image/*" hidden ref={galleryInput} onChange={scanPhoto} />
-      <div className="flex flex-wrap gap-2">
+      <div className="grid grid-cols-2 gap-2 border-t pt-3 sm:grid-cols-3 xl:grid-cols-2">
         {recording
-          ? <Button size="lg" onClick={() => { setStreaming(false); setCameraStatus("已停止扫描，可以核对并保存。") }}>停止扫描</Button>
-          : <Button size="lg" disabled={Boolean(busy)} onClick={requestScan}><ScanLine />连续扫描</Button>}
+          ? <Button size="lg" className="col-span-2 min-h-12 sm:col-span-1 xl:col-span-2" onClick={() => { setStreaming(false); setCameraStatus("已停止扫描，可以核对并保存。") }}>停止扫描</Button>
+          : <Button size="lg" className="col-span-2 min-h-12 sm:col-span-1 xl:col-span-2" disabled={Boolean(busy)} onClick={requestScan}><ScanLine />连续扫描</Button>}
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput)}><Camera />拍价签</Button>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(galleryInput)}><Image />选照片</Button>
       </div>
       {cameraStatus && <p role="status" className="text-sm">{cameraStatus}</p>}
+      {busy === "scan" && !recording && status && <p role="status" className="text-sm text-primary">{status}</p>}
       {latestLive && <p role="status" className="text-sm">
         条码尾号 {latestLive.code.slice(-4)} · {latestLive.price ? "含税价 ¥" + latestLive.price :
           latestLive.priceMessage || "正在识别含税价…"}
@@ -461,26 +480,25 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
 
     <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xl font-semibold">批量录入 <span className="text-sm text-muted-foreground">{queue.length} 行</span></h2>
-        <Button variant="outline" disabled={!canCapture} onClick={() => appendScan(newRow(selectedStore))}><Plus />添加一行</Button>
+        <h2 className="text-lg font-semibold">批量录入 <span className="ml-1 rounded-md bg-muted px-2 py-1 text-xs font-medium tabular-nums">{queue.length} 行</span></h2>
+        <Button variant="outline" className="min-h-11" disabled={!canCapture} onClick={() => {
+          if (appendScan(newRow(selectedStore))) focusRow(rows.current.length - 1, "code")
+        }}><Plus />添加一行</Button>
       </div>
       <input ref={sheetInput} type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain" hidden onChange={importFile} />
-      <Button variant="outline" disabled={!canCapture} onClick={() => sheetInput.current.click()}>导入条码价格文件</Button>
-      <p className="text-xs text-muted-foreground">CSV 或 TSV，第一列商品条码，第二列含税价。可一次导入 10,000 行。</p>
-      <details className="rounded-lg border px-3 text-sm">
-        <summary className="cursor-pointer py-3 font-medium">粘贴条码和价格</summary>
-        <label className="block space-y-1"><span>每行填写一件，条码和价格用空格、Tab 或逗号分隔。</span>
-          <textarea className="min-h-20 w-full rounded-lg border bg-background p-2 font-mono text-base" aria-label="条码和价格清单" placeholder="4901234567894 3456" value={paste} disabled={Boolean(busy)} onChange={(event) => setPaste(event.target.value)} />
-        </label>
-        <Button className="my-2" disabled={!paste.trim() || !canCapture} onClick={() => importList(paste)}>加入列表</Button>
+      <details className="rounded-xl border px-3 text-sm">
+        <summary className="cursor-pointer py-3 font-medium">导入文件或粘贴清单</summary>
+        <div className="space-y-3 border-t py-3">
+          <Button variant="outline" disabled={!canCapture} onClick={() => sheetInput.current.click()}>导入条码价格文件</Button>
+          <p className="text-xs text-muted-foreground">CSV 或 TSV，第一列商品条码，第二列含税价，最多 10,000 行。</p>
+          <label className="block space-y-1"><span>粘贴条码和价格，每行一件</span>
+            <textarea className="min-h-20 w-full rounded-lg border bg-background p-2 font-mono text-base" aria-label="条码和价格清单" placeholder="4901234567894 3456" value={paste} disabled={Boolean(busy)} onChange={(event) => setPaste(event.target.value)} />
+          </label>
+          <Button disabled={!paste.trim() || !canCapture} onClick={() => importList(paste)}>加入列表</Button>
+        </div>
       </details>
       {draftWarning && <p role="status" className="text-sm text-destructive">{draftWarning}</p>}
-      {batch.line && Math.floor((batch.line - 1) / shelfPageSize) !== currentPage &&
-        <Button variant="outline" onClick={() => setPage(Math.floor((batch.line - 1) / shelfPageSize))}>查看第 {batch.line} 行</Button>}
-      {batch.hint && <p id="shelf-save-hint" role="status" className="text-sm text-muted-foreground">{batch.hint}</p>}
-      {status && <p role="status" className="text-sm text-muted-foreground">{status}</p>}
-      {partial.length > 0 && <Button size="lg" onClick={() => saveQueue(true)}>先保存有效的 {partial.length} 行</Button>}
-      <Button size="lg" className="w-full sm:w-auto" data-save-state={batch.phase} data-blocking-row={batch.line} aria-describedby={batch.hint ? "shelf-save-hint" : undefined} disabled={batch.phase !== "ready"} onClick={() => saveQueue()}><Save />{busy === "save" ? "正在保存…" : "全部保存"}</Button>
+      {status && (busy !== "scan" || recording) && <p role="status" className="rounded-lg bg-muted px-3 py-2 text-sm">{status}</p>}
       <table className="w-full table-fixed border-collapse text-left text-sm">
         <thead className="border-y bg-muted/50"><tr>
           <th scope="col" className="w-[54%] px-1 py-2 sm:px-2">商品条码</th>
@@ -488,15 +506,15 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         </tr></thead>
         <tbody>
           {queue.slice(first, first + shelfPageSize).map((row, index) => <Fragment key={row.id}>
-            <tr className="align-top">
+            <tr id={"shelf-row-" + row.id} tabIndex={-1} className="align-top focus-within:bg-accent/40">
               <td className="px-1 pt-3 sm:px-2">
-                <Input aria-label={"第 " + (first + index + 1) + " 行条码"} inputMode="numeric" className="min-h-11 min-w-0 px-2 font-mono text-base" value={row.code} placeholder="商品条码" disabled={Boolean(busy) || row.attempted}
+                <Input data-field="code" aria-invalid={batch.line === first + index + 1 && batch.phase === "invalid-code"} aria-label={"第 " + (first + index + 1) + " 行条码"} inputMode="numeric" className="min-h-11 min-w-0 px-2 font-mono text-base" value={row.code} placeholder="商品条码" disabled={Boolean(busy) || row.attempted}
                   onChange={(event) => updateRow(row.id, { code: event.target.value, product: null, lookupMessage: "", error: "" })}
                   onBlur={() => { if (!row.product && !row.attempted && productCode(row.code)) void identify(row.id, row.code) }} />
                 <span className="mt-1 block break-words text-xs text-muted-foreground">{row.product?.name || row.lookupMessage || (!productCode(row.code) ? "请补扫或输入商品条码" : "")}</span>
               </td>
               <td className="px-1 pt-3 sm:px-2">
-                <Input aria-label={"第 " + (first + index + 1) + " 行价格"} inputMode="numeric" className="min-h-11 w-full px-2 text-base font-semibold tabular-nums" value={row.price} placeholder="输入含税价" disabled={busy === "save"} onChange={(event) => editPrice(row.id, event.target.value)} />
+                <Input data-field="price" aria-invalid={batch.line === first + index + 1 && batch.phase === "invalid-price"} aria-label={"第 " + (first + index + 1) + " 行价格"} inputMode="numeric" className="min-h-11 w-full px-2 text-base font-semibold tabular-nums" value={row.price} placeholder="输入含税价" disabled={busy === "save"} onChange={(event) => editPrice(row.id, event.target.value)} />
                 {row.price && !validShelfPrice(row.price) && <p className="text-xs text-destructive">请输入 1–100,000 的整数</p>}
                 {!row.price && row.priceMessage && <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">{row.priceMessage}</p>
@@ -506,7 +524,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
             </tr>
             <tr className="border-b"><td colSpan={2} className="px-1 pb-2 sm:px-2">
               <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted-foreground">
-                <span>{row.store.name}{row.member ? " · 会员价" : ""}</span>
+                <span>第 {first + index + 1} 行 · {row.store.name}{row.member ? " · 会员价" : ""}</span>
                 <details><summary className="cursor-pointer py-2">行操作</summary>
                   <div className="flex flex-wrap items-center gap-1">
                     <label className="flex min-h-10 items-center gap-1"><input type="checkbox" checked={row.member} disabled={Boolean(busy) || row.attempted} onChange={(event) => updateRow(row.id, { member: event.target.checked })} />会员价</label>
@@ -527,7 +545,14 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         <span>{first + 1}–{Math.min(first + shelfPageSize, queue.length)} / {queue.length}</span>
         <Button variant="outline" disabled={currentPage === lastPage} onClick={() => setPage(currentPage + 1)}>下一页</Button>
       </nav>}
-
+      <div className={"space-y-2 border-t bg-card py-2 " + (queue.length && !recording ? "sticky bottom-[var(--app-nav-height)] z-10" : "")}>
+        {batch.hint && <p id="shelf-save-hint" role="status" className="text-xs text-muted-foreground">{batch.hint}</p>}
+        <div className="flex flex-wrap items-center gap-2">
+          {batch.line && <Button variant="outline" className="min-h-11" onClick={() => focusRow(batch.line - 1, batch.phase === "invalid-price" ? "price" : "code")}>查看第 {batch.line} 行</Button>}
+          {partial.length > 0 && <Button className="min-h-11 flex-1" onClick={() => saveQueue(true)}><Save />先保存有效的 {partial.length} 行</Button>}
+          <Button className={partial.length ? "hidden" : "min-h-11 flex-1"} data-save-state={batch.phase} data-blocking-row={batch.line} aria-describedby={batch.hint ? "shelf-save-hint" : undefined} disabled={batch.phase !== "ready"} onClick={() => saveQueue()}><Save />{busy === "save" ? "正在保存…" : "全部保存"}</Button>
+        </div>
+      </div>
     </section>
   </div>
 }
