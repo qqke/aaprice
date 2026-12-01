@@ -53,7 +53,7 @@ export async function loadScanImage(file) {
     const snapshot = document.createElement("canvas")
     snapshot.width = width
     snapshot.height = height
-    snapshot.getContext("2d").drawImage(image, 0, 0, width, height)
+    snapshot.getContext("2d", { willReadFrequently: true }).drawImage(image, 0, 0, width, height)
     return snapshot
   } finally {
     URL.revokeObjectURL(url)

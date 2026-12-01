@@ -431,6 +431,40 @@ try {
   assert.ok(await scanButton.isEnabled(), "cancelled scan must stay idle")
   assert.ok(storeCalls.some(payload => payload.physical_only && payload.lat === 35.7))
   await page.getByLabel("录价门店").selectOption("default-store")
+  async function selectShelfPhoto(file) {
+    const chooser = page.waitForEvent("filechooser")
+    await page.getByRole("button", { name: "选照片", exact: true }).click()
+    await (await chooser).setFiles(file)
+  }
+  const blank = await page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = canvas.height = 128
+    const ctx = canvas.getContext("2d")
+    ctx.fillStyle = "white"
+    ctx.fillRect(0, 0, 128, 128)
+    return canvas.toDataURL().split(",")[1]
+  })
+  await selectShelfPhoto({ name: "blank.png", mimeType: "image/png", buffer: Buffer.from(blank, "base64") })
+  await page.getByText(/未能确认条码或含税价，请裁剪/).waitFor({ timeout: 60000 })
+  assert.equal(await page.getByRole("textbox", { name: /^第 .* 行条码$/ }).count(), 0)
+  if (process.env.SHELF_PHOTO_FIXTURE) {
+    const expected = JSON.parse(process.env.SHELF_PHOTO_EXPECTED)
+    await selectShelfPhoto(process.env.SHELF_PHOTO_FIXTURE)
+    await page.getByText("照片已新增 " + expected.length + " 行。", { exact: true }).waitFor({ timeout: 120000 })
+    for (const [i, [code, price]] of expected.entries()) {
+      assert.equal(await page.getByLabel("第 " + (i+1) + " 行条码", { exact: true }).inputValue(), code)
+      assert.equal(await page.getByLabel("第 " + (i+1) + " 行价格", { exact: true }).inputValue(), price)
+    }
+    await page.getByLabel("第 1 行价格", { exact: true }).fill("4321")
+    await selectShelfPhoto(process.env.SHELF_PHOTO_FIXTURE)
+    await page.getByText("照片已新增 0 行。 已跳过 " + expected.length + " 行重复条码。", { exact: true }).waitFor({ timeout: 120000 })
+    assert.equal(await page.getByLabel("第 1 行价格", { exact: true }).inputValue(), "4321")
+    for (let i = 0; i < expected.length; i++) {
+      await page.getByText("行操作", { exact: true }).first().click()
+      await page.getByRole("button", { name: "移除", exact: true }).first().click()
+    }
+    console.log("Photo picker verified", expected.length, "barcode/price pairs and duplicate import")
+  }
   await page.getByRole("button", { name: "添加一行" }).click()
   await page.locator('[data-save-state="invalid-code"][data-blocking-row="1"]').waitFor()
   await page.getByLabel("第 1 行条码", { exact: true }).fill(missingJan)

@@ -134,11 +134,22 @@ async function readBand(worker, source, band) {
   }
 }
 
+function bandsBesideBarcode(source, barcode, rightLimit = 1) {
+  const { width, height } = source
+  const span = barcode.width * width, end = (barcode.x + barcode.width) * width
+  const x = end - span * .08, w = Math.min(span * 1.12, rightLimit * width - x)
+  return w > 0 ? redPriceBands(source, [x, barcode.y * height - span * .48, w, span * .92]) : []
+}
+
+export async function readAdjacentShelfPrice(worker, source, barcode, rightLimit) {
+  const bands = bandsBesideBarcode(source, barcode, rightLimit)
+  return bands.length === 1 ? readBand(worker, source, bands[0]) : ""
+}
+
 export async function readStackedShelfPrice(worker, source, barcode) {
   const { width, height } = source
   if (barcode) {
-    const span = barcode.width * width, end = (barcode.x + barcode.width) * width, mid = barcode.y * height
-    const bands = redPriceBands(source, [end - span * .08, mid - span * .48, span * 1.12, span * .92])
+    const bands = bandsBesideBarcode(source, barcode)
     if (bands.length === 1) {
       const price = await readBand(worker, source, bands[0])
       if (price) return { price, ambiguous: false }

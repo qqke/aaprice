@@ -192,13 +192,17 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       ? { ...r, product, lookupMessage: message } : r), false)
   }
 
-  async function readPrice(canvas, priceOnly, barcode) {
+  function getWorker() {
     if (!workerRef.current) {
       const loading = import("@/lib/admin-shelf-ocr.mjs").then(({ createShelfPriceWorker }) => createShelfPriceWorker())
       workerRef.current = loading
       loading.catch(() => { if (workerRef.current === loading) workerRef.current = null })
     }
-    const worker = await workerRef.current
+    return workerRef.current
+  }
+
+  async function readPrice(canvas, priceOnly, barcode) {
+    const worker = await getWorker()
     const { recognizeShelfPrice } = await import("@/lib/admin-shelf-ocr.mjs")
     return recognizeShelfPrice(worker, canvas, { priceOnly, barcode })
   }
@@ -218,13 +222,6 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       updateRow(id, { priceMessage: "OCR 暂不可用，请手填价格。" })
       return { retry: false, message: "OCR 暂不可用，请在价格列手填。" }
     } finally { canvas.width = canvas.height = 0 }
-  }
-
-  async function capture(code, image, barcode) {
-    const row = newRow(selectedStore, code)
-    if (!appendScan(row)) return "此条码已在列表中，请移到下一张价签。"
-    const [, feedback] = await Promise.all([identify(row.id, code), fillPrice(row.id, makeShelfPriceImage(image), false, barcode)])
-    return (code || "新行") + " · " + feedback.message
   }
 
   function captureLive(code, image, barcode) {
@@ -285,19 +282,34 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         return
       }
       const read = await createShelfReader()
-      const result = await read(image)
-      if (!active.current) return
-      if (result.multiple) { setStatus(result.message); return }
       if (mode === "code") {
+        const result = await read(image)
+        if (!active.current) return
         if (result.code) {
           updateRow(id, { code: result.code, product: null, lookupMessage: "" })
           await identify(id, result.code)
         }
         setStatus(result.message || "已更新该行条码。")
-      } else {
-        const feedback = await capture(result.code, image, result.barcode)
-        setStatus([result.message, feedback].filter(Boolean).join(" "))
+        return
       }
+      const { readShelfPhoto } = await import("@/lib/shelf-photo.mjs")
+      const { entries, ocrFailed, unreadRegions } = await readShelfPhoto(image, read, getWorker, (index, total) => {
+        if (active.current) setStatus(`正在识别第 ${index} / ${total} 个价签区域…`)
+      })
+      if (!active.current) return
+      const added = []
+      for (const { code, price } of entries) {
+        const row = newRow(selectedStore, code, price)
+        row.priceEdited = false
+        if (appendScan(row)) added.push(row)
+      }
+      let message = entries.length ? `照片已新增 ${added.length} 行。` : "未能确认条码或含税价，请裁剪到一张清晰价签后重试。"
+      if (added.length < entries.length) message += ` 已跳过 ${entries.length - added.length} 行重复条码。`
+      if (added.some(row => !row.code || !row.price)) message += " 请补全缺少的条码或含税价。"
+      if (entries.length && unreadRegions) message += ` 另有 ${unreadRegions} 个疑似价签区域未读清，请核对原图。`
+      if (ocrFailed) message += " OCR 暂不可用，可重试或手填。"
+      setStatus(message)
+      await Promise.all(added.filter(row => row.code).map(row => identify(row.id, row.code)))
     } catch (error) { if (active.current) setStatus(friendlyApiError(error)) }
     finally {
       if (image) image.width = image.height = 0
