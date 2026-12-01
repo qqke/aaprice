@@ -229,10 +229,13 @@
   align-items: center;
   gap: 1rem;
   padding: clamp(1rem, 3vw, 2rem);
-  border: 1px solid var(--border);
-  border-radius: 1.5rem;
-  background: linear-gradient(120deg, var(--card), color-mix(in oklab, var(--accent) 65%, var(--card)));
+  border-radius: 1.25rem;
+  color: #f4fffa;
+  background: linear-gradient(115deg, #173e36, #245d4e);
 }
+
+.catalog-search-panel .search-shell,
+.catalog-location button { color: var(--foreground); }
 
 .catalog-location {
   display: flex;
@@ -241,13 +244,15 @@
   gap: .5rem 1rem;
 }
 
+.catalog-location p { flex: 1 1 8rem; color: #e2f3e9; }
+
 @media (min-width: 56rem) {
   .catalog-search-panel {
     grid-template-columns: minmax(0, 1fr) minmax(13rem, 26%);
     gap: 2rem;
   }
   .catalog-location {
-    border-inline-start: 1px solid var(--border);
+    border-inline-start: 1px solid #ffffff40;
     padding-inline-start: 1.5rem;
   }
 }
@@ -269,12 +274,108 @@
   scroll-margin-top: 88px;
 }
 
-html:has(.catalog-actions) {
-  scroll-padding-bottom: calc(4.5rem + max(.75rem, env(safe-area-inset-bottom)));
+:root {
+  --app-nav-height: calc(4rem + env(safe-area-inset-bottom));
+  --app-rail-width: 13rem;
 }
 
-body:has(.catalog-actions) > footer {
-  padding-bottom: calc(4.5rem + max(.75rem, env(safe-area-inset-bottom)));
+.app-topbar {
+  position: sticky;
+  z-index: 30;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(.25rem + env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) .25rem max(1rem, env(safe-area-inset-left));
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.app-nav {
+  position: fixed;
+  z-index: 35;
+  inset: auto 0 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  align-items: center;
+  gap: .25rem;
+  height: var(--app-nav-height);
+  padding: .25rem max(.75rem, env(safe-area-inset-right)) calc(.25rem + env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left));
+  background: var(--card);
+  border-top: 1px solid var(--border);
+}
+
+.app-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 48px;
+  gap: 2px;
+  border-radius: .8rem;
+  color: var(--muted-foreground);
+  font-size: .75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.app-tab svg { width: 1.25rem; height: 1.25rem; }
+.app-tab:is(:hover, [aria-current]) { color: var(--accent-foreground); background: var(--accent); }
+.app-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.app-nav .app-tab-scan {
+  justify-self: center;
+  width: min(5rem, 100%);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.app-topbar .app-tab { flex-direction: row; padding-inline: .5rem; }
+
+html:has(.app-frame) { scroll-padding-bottom: calc(var(--app-nav-height) + var(--action-space, 0px)); }
+html:has(.catalog-actions), html:has(.product-mobile-actions) { --action-space: 5rem; }
+body:has(.app-frame) > footer { padding-bottom: calc(var(--app-nav-height) + var(--action-space, 0px)); }
+.catalog-actions { bottom: calc(var(--app-nav-height) + .5rem); }
+.product-mobile-actions { bottom: var(--app-nav-height); padding-block: .5rem; }
+
+@media (max-width: 639px) {
+  [data-slot="dialog-content"]:not(.scanner-dialog) {
+    inset: auto 0 0;
+    translate: none;
+    width: 100%;
+    max-width: none;
+    max-height: calc(100dvh - max(1rem, env(safe-area-inset-top)));
+    border-radius: 1.25rem 1.25rem 0 0;
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
+  }
+  [data-slot="dialog-content"]:not(.scanner-dialog, .overflow-hidden) { overflow-y: auto; }
+}
+
+@media (min-width: 64rem) {
+  :root { --app-nav-height: 0px; }
+  .app-frame, body:has(.app-frame) > footer { margin-inline-start: var(--app-rail-width); }
+  .app-topbar, .app-nav {
+    position: fixed;
+    left: 0;
+    width: var(--app-rail-width);
+    border: 0;
+    border-right: 1px solid var(--border);
+  }
+  .app-topbar { height: 8.5rem; padding: 1rem; flex-direction: column; align-items: flex-start; }
+  .app-nav {
+    inset-block: 8.5rem 0;
+    height: auto;
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
+    align-content: start;
+    padding: 1rem;
+    gap: .5rem;
+    overflow-y: auto;
+  }
+  .app-nav .app-tab { flex-direction: row; justify-content: flex-start; gap: .75rem; padding-inline: 1rem; font-size: .9rem; }
+  .app-nav .app-tab-scan { width: 100%; }
+  .catalog-actions { left: calc(var(--app-rail-width) + .75rem); bottom: .75rem; }
+  html:has(.product-mobile-actions) { --action-space: 0px; }
 }
 
 #catalog :is(button, a, select, [tabindex]), #product-search {

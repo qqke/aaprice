@@ -1173,22 +1173,24 @@ export default function CompareApp({ initialScan = false }) {
   }
 
   return (
-    <div className="min-h-[100dvh] bg-background text-foreground">
-      <SiteHeader session={session} catalogHref="#catalog" showLogin={supabaseConfigured} onLogin={() => setAuthOpen(true)} />
+    <div className="app-frame min-h-[100dvh] bg-background text-foreground">
+      <SiteHeader session={session} isAdmin={isAdmin} section={scanOpen ? "scan" : "catalog"}
+        catalogHref={initialScan ? appPath("/") : "#product-search"}
+        onSearch={searchAboveViewport && !initialScan ? focusSearch : undefined}
+        onScan={() => setScanOpen(true)} showLogin={supabaseConfigured} onLogin={() => setAuthOpen(true)} />
 
       <main id="main-content" tabIndex={-1}>
-        <section className="catalog-search mx-auto max-w-[1200px] px-4 py-5 sm:px-6 md:py-7 lg:px-8">
+        <section className="catalog-search mx-auto max-w-[1200px] px-4 py-4 sm:px-6 md:py-7 lg:px-8">
           <div className="catalog-search-panel">
             <div className="min-w-0">
               <h1 className="text-2xl font-bold leading-tight tracking-tight sm:text-4xl">日本药妆比价</h1>
               <div role="search" aria-label="商品目录" className="search-shell mt-4 flex gap-1 rounded-2xl border bg-card p-1.5 shadow-sm sm:gap-2">
                 <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} id="product-search" type="search" maxLength={300} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="商品名、品牌或 JAN" aria-label="搜索商品" className={`h-12 border-0 bg-transparent pl-10 text-base shadow-none focus-visible:ring-0 ${query ? "pr-14" : "pr-3"}`} />{query && <Button variant="ghost" size="icon" onClick={clearSearch} className="absolute right-0 top-1/2 size-11 -translate-y-1/2" aria-label="清除搜索"><X /></Button>}</div>
-                <Button size="lg" onClick={() => setScanOpen(true)} aria-label="扫码检索" className="h-12 shrink-0 px-4 sm:px-6"><ScanLine /><span className="text-xs">扫码</span></Button>
               </div>
             </div>
             <div className="catalog-location">
               <Button variant="outline" onClick={locate} disabled={locationStatus === "loading"}><MapPin />{locationCopy}</Button>
-              <p className="text-sm leading-relaxed text-foreground" role="status" aria-live="polite">{locationError || (location ? "已获取位置，实体门店按距离比较。" : "定位后可按门店距离比较。")} <span className="text-muted-foreground">位置仅保留 30 分钟。</span></p>
+              <p className="text-xs leading-relaxed" role="status" aria-live="polite">{locationError || (location ? "已按距离比较实体门店。" : "按距离比较门店。")}位置仅保留 30 分钟。</p>
             </div>
           </div>
         </section>
@@ -1227,13 +1229,10 @@ export default function CompareApp({ initialScan = false }) {
         </section>
       </main>
 
-      {(selectedProducts.length > 0 || searchAboveViewport) && (
-        <div className={`catalog-actions fixed inset-x-3 bottom-[max(.75rem,env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-md items-center justify-between gap-2 rounded-xl border bg-popover p-2 shadow-lg ${selectedProducts.length ? "" : "sm:hidden"}`}>
-          {searchAboveViewport && <Button variant={selectedProducts.length ? "outline" : "ghost"} onClick={focusSearch} className="min-h-11 px-3 sm:hidden"><Search />搜索商品</Button>}
-          {selectedProducts.length > 0 && <>
-            <p role="status" className="ml-auto text-sm font-medium sm:ml-0">已选 {selectedProducts.length} 件</p>
+      {selectedProducts.length > 0 && (
+        <div className="catalog-actions fixed inset-x-3 bottom-[max(.75rem,env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-md items-center justify-between gap-2 rounded-xl border bg-popover p-2 shadow-lg">
+            <p role="status" className="pl-2 text-sm font-medium">已选 {selectedProducts.length} 件</p>
             <Button id="view-compare" className="min-h-11 px-3" onClick={() => setCompareOpen(true)}>查看清单<ChevronRight className="max-[360px]:hidden" /></Button>
-          </>}
         </div>
       )}
 

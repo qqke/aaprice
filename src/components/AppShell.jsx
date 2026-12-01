@@ -1,4 +1,5 @@
-import { LogIn, Moon, ScanLine, ShieldCheck, Sun, UserRound } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Moon, ScanLine, Search, ShieldCheck, Sun, UserRound } from "lucide-react"
 import { MotionConfig } from "motion/react"
 
 import BrandLink from "@/components/BrandLink"
@@ -14,28 +15,33 @@ function ThemeButton() {
   return <Button variant="ghost" size="icon" className="size-11" onClick={toggle} aria-label="切换颜色模式"><Moon className="dark:hidden" /><Sun className="hidden dark:block" /></Button>
 }
 
-function NavAction({ icon: Icon, label, name = label, href, onClick }) {
-  const content = <><Icon /><span>{label}</span></>
-  return (
-    <Button asChild={Boolean(href)} variant="ghost" size="sm" className="h-11 min-w-11 gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground" aria-label={name} onClick={onClick}>
-      {href ? <a href={href}>{content}</a> : content}
-    </Button>
-  )
+function NavAction({ icon: Icon, label, name = label, href, onClick, current, primary }) {
+  const props = { className: primary ? "app-tab app-tab-scan" : "app-tab", "aria-label": name, "aria-current": current ? "location" : undefined }
+  const content = <><Icon aria-hidden="true" /><span>{label}</span></>
+  return href ? <a {...props} href={href}>{content}</a> : <button {...props} type="button" onClick={onClick}>{content}</button>
 }
 
-export function SiteHeader({ session, isAdmin, catalogHref = appPath("/#catalog"), onLogin, showLogin = true }) {
-  return <header className="site-header sticky top-0 z-30 border-b bg-card/95 backdrop-blur-xl">
-    <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-2 px-4 sm:h-[72px] sm:px-6 lg:px-8">
-      <BrandLink compact />
-      <nav className="flex items-center gap-0.5 sm:gap-1" aria-label="主导航">
-        <Button asChild variant="ghost" size="sm" className="hidden sm:inline-flex"><a href={catalogHref}>商品比价</a></Button>
-        <NavAction href={appPath("/scan/")} icon={ScanLine} label="扫码" name="扫码检索" />
-        {session ? <NavAction href={appPath("/me/")} icon={UserRound} label="我的" name="我的账户" /> : showLogin && <NavAction href={onLogin ? undefined : appPath("/login/")} onClick={onLogin} icon={onLogin ? LogIn : UserRound} label="登录" />}
-        {isAdmin && <NavAction href={appPath("/admin/")} icon={ShieldCheck} label="管理" name="管理后台" />}
+export function SiteHeader({ session, isAdmin, catalogHref = appPath("/"), onSearch, onScan, onLogin, showLogin = true, section }) {
+  const [route, setRoute] = useState("")
+  useEffect(() => {
+    setRoute(window.location.pathname.replace(/\/$/, "").split("/").pop())
+  }, [])
+  const active = section || ({ product: "catalog", me: "account", login: "account", admin: "admin" }[route])
+  return <>
+    <header className="site-header app-topbar">
+      <BrandLink />
+      <div className="flex items-center gap-1">
+        {isAdmin && <NavAction href={appPath("/admin/")} icon={ShieldCheck} label="管理" name="管理后台" current={active === "admin"} />}
         <ThemeButton />
-      </nav>
-    </div>
-  </header>
+      </div>
+    </header>
+    <nav className="app-nav" aria-label="主导航">
+      <NavAction href={onSearch ? undefined : catalogHref} onClick={onSearch} icon={Search} label="比价" name={onSearch ? "搜索商品" : "商品比价"} current={active === "catalog"} />
+      <NavAction href={onScan ? undefined : appPath("/scan/")} onClick={onScan} icon={ScanLine} label="扫码" name="扫码检索" primary current={active === "scan"} />
+      {session ? <NavAction href={appPath("/me/")} icon={UserRound} label="我的" name="我的账户" current={active === "account"} />
+        : showLogin && <NavAction href={onLogin ? undefined : appPath("/login/")} onClick={onLogin} icon={UserRound} label="登录" current={active === "account"} />}
+    </nav>
+  </>
 }
 
 export function AppLoading({ label = "正在加载" }) {
@@ -56,12 +62,12 @@ export function AppLoading({ label = "正在加载" }) {
 export default function AppShell({ children, eyebrow, title, description, session, profile, actions }) {
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-[100dvh] bg-background text-foreground">
+      <div className="app-frame min-h-[100dvh] bg-background text-foreground">
       <SiteHeader session={session} isAdmin={profile?.role === "admin"} />
       <main id="main-content" tabIndex={-1}>
         {(title || eyebrow) && (
-          <section className="app-enter mx-auto max-w-[1200px] px-4 py-7 sm:px-6 lg:px-8 lg:py-10">
-            <div className="grid gap-5 border-b pb-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+          <section className="app-enter mx-auto max-w-[1200px] px-4 py-4 sm:px-6 lg:px-8 lg:py-8">
+            <div className="grid gap-3 rounded-2xl border bg-card p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
               <div className="min-w-0 max-w-5xl">
                 {eyebrow && <p className="text-xs font-semibold tracking-[0.08em] text-primary">{eyebrow}</p>}
                 {title && <h1 className="mt-1 break-words text-2xl font-semibold leading-tight tracking-[-0.035em] sm:text-3xl">{title}</h1>}
