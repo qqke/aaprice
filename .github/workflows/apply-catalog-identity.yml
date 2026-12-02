@@ -81,3 +81,18 @@ jobs:
           done
           echo "::error::Unexpected RPC response (HTTP $status, code $code)"
           exit 1
+      - name: Verify new shelf RPC and latest quotes through the production Data API
+        env:
+          PUBLIC_KEY: ${{ secrets.PUBLIC_SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          api=https://tplkpguxlvrhxassyjfm.supabase.co/rest/v1
+          status=$(curl -sS -o "$RUNNER_TEMP/shelf-rpc.json" -w '%{http_code}' \
+            -H "apikey: $PUBLIC_KEY" -H 'Content-Type: application/json' \
+            --data '{"payload":{}}' "$api/rpc/admin_save_unlisted_shelf_price")
+          [[ "$status" =~ ^40[13]$ ]] && jq -e '.code == "42501"' "$RUNNER_TEMP/shelf-rpc.json" >/dev/null || exit 1
+          curl -fsS --max-time 20 -H "apikey: $PUBLIC_KEY" -G "$api/prices" \
+            --data-urlencode 'select=*,products:product_id(id,name,barcode),stores:store_id(id,name,chain_name)' \
+            --data-urlencode 'order=collected_at.desc,id.desc' --data-urlencode 'limit=100' \
+            -o "$RUNNER_TEMP/recent-quotes.json"
+          jq -e 'type == "array"' "$RUNNER_TEMP/recent-quotes.json" >/dev/null
