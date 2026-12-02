@@ -563,10 +563,7 @@ export async function fetchProductSubmissions(limit = 50) {
 
 export async function fetchRecentPrices(limit = 50) {
   const session = await requireSession()
-  return request("prices", {
-    token: session.access_token,
-    query: { select: "*,products:product_id(id,name,barcode),stores:store_id(id,name,chain_name)", order: "collected_at.desc,id.desc", limit },
-  })
+  return rpc("admin_recent_prices", { payload: { limit } }, session.access_token)
 }
 
 export async function adminFetchProfiles(limit = 100) {

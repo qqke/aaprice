@@ -6,6 +6,7 @@ on:
       - supabase/migrations/20261119062150_canonical_catalog_and_click_reporting.sql
       - supabase/migrations/20261201141943_restore_admin_upsert_price.sql
       - supabase/migrations/20261202124704_verify_shelf_price_saves.sql
+      - supabase/migrations/20261202125319_admin_recent_prices.sql
       - supabase/checks/admin_upsert_price.sql
       - .github/workflows/apply-catalog-identity.yml
   workflow_dispatch:
@@ -45,7 +46,7 @@ jobs:
           mkdir -p "$work/supabase/migrations"
           cp "$migration" "$work/$migration"
           cp supabase/migrations/20261201141943_restore_admin_upsert_price.sql "$work/supabase/migrations/"
-          cp supabase/migrations/20261202124704_verify_shelf_price_saves.sql "$work/supabase/migrations/"
+          cp supabase/migrations/20261202124704_verify_shelf_price_saves.sql supabase/migrations/20261202125319_admin_recent_prices.sql "$work/supabase/migrations/"
           # Build online on the live price history. The migration also covers fresh installations.
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           select 'drop index concurrently public.prices_recent_admin_idx'
@@ -87,12 +88,9 @@ jobs:
         run: |
           set -euo pipefail
           api=https://tplkpguxlvrhxassyjfm.supabase.co/rest/v1
-          status=$(curl -sS -o "$RUNNER_TEMP/shelf-rpc.json" -w '%{http_code}' \
-            -H "apikey: $PUBLIC_KEY" -H 'Content-Type: application/json' \
-            --data '{"payload":{}}' "$api/rpc/admin_save_unlisted_shelf_price")
-          [[ "$status" =~ ^40[13]$ ]] && jq -e '.code == "42501"' "$RUNNER_TEMP/shelf-rpc.json" >/dev/null || exit 1
-          curl -fsS --max-time 20 -H "apikey: $PUBLIC_KEY" -G "$api/prices" \
-            --data-urlencode 'select=*,products:product_id(id,name,barcode),stores:store_id(id,name,chain_name)' \
-            --data-urlencode 'order=collected_at.desc,id.desc' --data-urlencode 'limit=100' \
-            -o "$RUNNER_TEMP/recent-quotes.json"
-          jq -e 'type == "array"' "$RUNNER_TEMP/recent-quotes.json" >/dev/null
+          for name in admin_save_unlisted_shelf_price admin_recent_prices; do
+            status=$(curl -sS -o "$RUNNER_TEMP/shelf-rpc.json" -w '%{http_code}' \
+              -H "apikey: $PUBLIC_KEY" -H 'Content-Type: application/json' \
+              --data '{"payload":{}}' "$api/rpc/$name")
+            [[ "$status" =~ ^40[13]$ ]] && jq -e '.code == "42501"' "$RUNNER_TEMP/shelf-rpc.json" >/dev/null || exit 1
+          done

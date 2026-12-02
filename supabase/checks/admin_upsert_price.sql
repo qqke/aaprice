@@ -46,6 +46,14 @@ begin
   end;
   if not denied then raise exception 'Non-admin shelf write succeeded'; end if;
 
+  denied := false;
+  begin
+    perform public.admin_recent_prices('{"limit":1}');
+  exception when raise_exception or insufficient_privilege then
+    denied := true;
+  end;
+  if not denied then raise exception 'Non-admin read recent admin quotes'; end if;
+
   perform set_config('request.jwt.claims', jsonb_build_object('sub', current_setting('aprice.check_admin'), 'role', 'authenticated')::text, true);
   saved := public.admin_upsert_price(payload => quote);
   edited := public.admin_upsert_price(payload => quote || jsonb_build_object('id', saved.id, 'price_yen', 456, 'is_member_price', true));
@@ -68,7 +76,11 @@ begin
   exception when not_null_violation then null;
   end;
   if exists (select from public.products where id = code) then raise exception 'Orphan shelf product'; end if;
+  -- Make the rollback quote deterministically recent for the bounded feed check.
+  shelf_payload := shelf_payload || jsonb_build_object('collected_at',
+    greatest(now(), (public.admin_recent_prices('{"limit":1}')->0->>'collected_at')::timestamptz) + interval '1 second');
   saved := public.admin_save_unlisted_shelf_price(shelf_payload);
+  perform set_config('aprice.check_shelf_id', saved.id::text, true);
   edited := public.admin_save_unlisted_shelf_price(shelf_payload || '{"price_yen":456}'::jsonb);
   if saved.id is distinct from (shelf_payload->>'id')::uuid or edited.id is distinct from saved.id
     or not exists (select from public.prices where id = saved.id and product_id = code and price_yen = 456
@@ -77,6 +89,21 @@ begin
     or (select count(*) from public.product_submissions where promoted_product_id = code) <> 1 then
     raise exception 'Unlisted shelf price or retry did not persist correctly';
   end if;
+end;
+$$;
+
+-- Exercise the complete list request as an authenticated administrator under an API-sized timeout.
+set local statement_timeout = '4s';
+do $$
+declare
+  feed jsonb := public.admin_recent_prices('{"limit":100}');
+begin
+  if jsonb_array_length(feed) not between 1 and 100 or not exists (
+    select from jsonb_array_elements(feed) q
+    where q->>'id' = current_setting('aprice.check_shelf_id') and q->>'note' = '价签快速录入'
+      and q->>'price_yen' = '456' and q->'products'->>'id' = q->>'product_id'
+      and q->'stores'->>'id' = q->>'store_id'
+  ) then raise exception 'Saved shelf quote missing from recent admin feed'; end if;
 end;
 $$;
 rollback;
