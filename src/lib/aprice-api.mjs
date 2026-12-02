@@ -565,7 +565,7 @@ export async function fetchRecentPrices(limit = 50) {
   const session = await requireSession()
   return request("prices", {
     token: session.access_token,
-    query: { select: "*,products:product_id(id,name,barcode),stores:store_id(id,name,chain_name)", order: "collected_at.desc", limit },
+    query: { select: "*,products:product_id(id,name,barcode),stores:store_id(id,name,chain_name)", order: "collected_at.desc,id.desc", limit },
   })
 }
 
@@ -596,7 +596,8 @@ export async function adminUpsertStore(payload) {
 
 export async function adminUpsertPrice(payload) {
   const session = await requireSession()
-  return rpc("admin_upsert_price", { payload }, session.access_token)
+  const name = payload.barcode && !payload.product_id ? "admin_save_unlisted_shelf_price" : "admin_upsert_price"
+  return rpc(name, { payload }, session.access_token)
 }
 
 export async function findAdminPriceSnapshot({ product_id, store_id, is_member_price, collected_at }) {

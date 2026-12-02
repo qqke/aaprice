@@ -5,6 +5,7 @@ on:
     paths:
       - supabase/migrations/20261119062150_canonical_catalog_and_click_reporting.sql
       - supabase/migrations/20261201141943_restore_admin_upsert_price.sql
+      - supabase/migrations/20261202124704_verify_shelf_price_saves.sql
       - supabase/checks/admin_upsert_price.sql
       - .github/workflows/apply-catalog-identity.yml
   workflow_dispatch:
@@ -44,6 +45,14 @@ jobs:
           mkdir -p "$work/supabase/migrations"
           cp "$migration" "$work/$migration"
           cp supabase/migrations/20261201141943_restore_admin_upsert_price.sql "$work/supabase/migrations/"
+          cp supabase/migrations/20261202124704_verify_shelf_price_saves.sql "$work/supabase/migrations/"
+          # Build online on the live price history. The migration also covers fresh installations.
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          select 'drop index concurrently public.prices_recent_admin_idx'
+            from pg_index where indexrelid = to_regclass('public.prices_recent_admin_idx') and not indisvalid
+          \gexec
+          create index concurrently if not exists prices_recent_admin_idx on public.prices (collected_at desc, id desc);
+          SQL
           supabase db push --workdir "$work" "${target[@]}" --skip-vault --yes
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/checks/admin_upsert_price.sql
           supabase db query --workdir "$work" "${target[@]}" "select 'public.products_catalog_gtin_uidx'::regclass as unique_index, public.catalog_gtin('96385074') = public.catalog_gtin('00000096385074') as matches"

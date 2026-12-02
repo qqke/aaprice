@@ -5,7 +5,8 @@ declare
   admin_id uuid;
   quote jsonb;
 begin
-  if has_function_privilege('anon', 'public.admin_upsert_price(jsonb)', 'EXECUTE') then
+  if has_function_privilege('anon', 'public.admin_upsert_price(jsonb)', 'EXECUTE')
+    or has_function_privilege('anon', 'public.admin_save_unlisted_shelf_price(jsonb)', 'EXECUTE') then
     raise exception 'Anonymous users can execute admin_upsert_price';
   end if;
   select id into strict admin_id from public.profiles where role = 'admin' limit 1;
@@ -25,6 +26,9 @@ declare
   saved public.prices;
   edited public.prices;
   denied boolean := false;
+  code text;
+  gtin_body text;
+  shelf_payload jsonb;
 begin
   perform set_config('request.jwt.claims', jsonb_build_object('sub', gen_random_uuid(), 'role', 'authenticated')::text, true);
   begin
@@ -33,6 +37,14 @@ begin
     denied := true;
   end;
   if not denied then raise exception 'Non-admin write succeeded'; end if;
+  denied := false;
+  begin
+    perform public.admin_save_unlisted_shelf_price(payload => quote);
+  exception when raise_exception or insufficient_privilege then
+    if sqlerrm = '报价缺少重试编号' then raise exception 'Missing admin gate'; end if;
+    denied := true;
+  end;
+  if not denied then raise exception 'Non-admin shelf write succeeded'; end if;
 
   perform set_config('request.jwt.claims', jsonb_build_object('sub', current_setting('aprice.check_admin'), 'role', 'authenticated')::text, true);
   saved := public.admin_upsert_price(payload => quote);
@@ -40,6 +52,30 @@ begin
   if saved.id is null or saved.price_yen is distinct from 123 or edited.id is distinct from saved.id
     or edited.price_yen is distinct from 456 or edited.is_member_price is distinct from true then
     raise exception 'Admin price insert or update failed';
+  end if;
+
+  -- Use an unlisted valid JAN, then read back the actual quote and retry its ID.
+  loop
+    gtin_body := '29' || lpad(floor(random() * 10000000000)::bigint::text, 10, '0');
+    select gtin_body || ((10 - sum(substr(gtin_body, n, 1)::int * case when n % 2 = 0 then 3 else 1 end) % 10) % 10)::text
+      into code from generate_series(1, 12) as digits(n);
+    exit when public.resolve_catalog_product_id(code) is null and not exists (select from public.products where id = code);
+  end loop;
+  shelf_payload := (quote - 'product_id') || jsonb_build_object('id', gen_random_uuid(), 'barcode', code);
+  begin
+    perform public.admin_save_unlisted_shelf_price(shelf_payload || '{"price_yen":null}'::jsonb);
+    raise exception 'Missing price was accepted';
+  exception when not_null_violation then null;
+  end;
+  if exists (select from public.products where id = code) then raise exception 'Orphan shelf product'; end if;
+  saved := public.admin_save_unlisted_shelf_price(shelf_payload);
+  edited := public.admin_save_unlisted_shelf_price(shelf_payload || '{"price_yen":456}'::jsonb);
+  if saved.id is distinct from (shelf_payload->>'id')::uuid or edited.id is distinct from saved.id
+    or not exists (select from public.prices where id = saved.id and product_id = code and price_yen = 456
+      and store_id = quote->>'store_id' and note = '价签快速录入')
+    or not exists (select from public.products where id = code and needs_details)
+    or (select count(*) from public.product_submissions where promoted_product_id = code) <> 1 then
+    raise exception 'Unlisted shelf price or retry did not persist correctly';
   end if;
 end;
 $$;
