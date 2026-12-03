@@ -8,7 +8,7 @@ import useStoreSearch from "@/components/useStoreSearch"
 import { isOnlineStore } from "@/lib/products.mjs"
 import { readLocation, requestLocation } from "@/lib/location.mjs"
 import { loadScanImage } from "@/lib/barcode-scanner.mjs"
-import { mergeShelfEntries, quoteKey, readyShelfRows, readShelfDraft, saveShelfChunks, shelfPageSize, storeShelfDraft } from "@/lib/shelf-throughput.mjs"
+import { mergeShelfEntries, quoteKey, readyShelfRows, readShelfDraft, saveShelfChunks, shelfPageSize, storeShelfDraft, validNewShelfBarcode } from "@/lib/shelf-throughput.mjs"
 import { createShelfReader, makeShelfPriceImage, parseShelfList, productCode, recentShelfStore, shelfBatchState, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
 
 function newRow(store, code = "", price = "") {
@@ -187,7 +187,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     let product, message = ""
     try {
       product = await fetchProductByBarcode(code)
-      if (!product) message = "已读到条码，商品库无匹配。请核对或补扫包装 JAN。"
+      if (!product) message = validNewShelfBarcode(code) ? "新商品，保存报价时将登记条码，资料可稍后补全。" : "新商品条码校验失败，请核对包装上的完整条码。"
     } catch (error) { message = friendlyApiError(error) }
     changeRows((items) => items.map((r) => r.id === id && !r.attempted && productCode(r.code) === code
       ? { ...r, product, lookupMessage: message } : r), false)
@@ -408,8 +408,10 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         if (lastStore) recentShelfStore(userId, lastStore)
         setPage(0)
         setBusy("")
+        const firstError = rows.current.find(row => row.error)
         setStatus("已保存 " + savedCount + " 条。" + (problem ? " " + problem : "")
-          + (rows.current.length ? " 剩余 " + rows.current.length + " 条已保留，可编辑后重试。" : ""))
+          + (rows.current.length ? " 剩余 " + rows.current.length + " 条已保留，可编辑后重试。" : "")
+          + (firstError ? " 条码 " + (firstError.code || "未填写") + "：" + firstError.error : ""))
         if (savedCount) onSaved()
       }
     }

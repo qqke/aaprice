@@ -64,12 +64,13 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
     for (const row of chunk) {
       const match = matches.get(productCode(row.code))
       const product = row.product || match?.product
-      if (!product) {
-        updates.set(row.id, { error: match?.error || "商品库无匹配，请核对条码或先登记商品。" })
+      const barcode = productCode(row.code)
+      if (match?.error || (!product && !validNewShelfBarcode(barcode))) {
+        updates.set(row.id, { error: match?.error || "新商品条码校验失败，请核对包装上的完整条码。" })
         continue
       }
       updates.set(row.id, { attempted: true, product, error: "" })
-      writes.push({ row, payload: { product_id: product.id, store_id: row.store.id, price_yen: Number(row.price),
+      writes.push({ row, payload: { ...(product ? { product_id: product.id } : { barcode }), store_id: row.store.id, price_yen: Number(row.price),
         is_member_price: row.member, source: "manual", note: "价签快速录入", collected_at: row.collectedAt } })
     }
     checkpoint(updates)
@@ -80,8 +81,18 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
       while (cursor < writes.length && active()) {
         const { row, payload } = writes[cursor++]
         try {
-          const existing = row.attempted ? await previous(payload) : null
-          if (existing?.price_yen !== payload.price_yen) await write(existing ? { ...payload, id: existing.id } : payload)
+          // Older drafts may have a server-assigned quote ID. New writes use the
+          // draft row ID so a retry is safe even when the response was lost.
+          const existing = row.attempted && payload.product_id ? await previous(payload) : null
+          if (!existing?.id || existing.price_yen !== payload.price_yen) {
+            const id = existing?.id || row.id
+            const receipt = await write({ ...payload, id })
+            if (receipt?.id !== id || !receipt.product_id || (payload.product_id && receipt.product_id !== payload.product_id)
+              || receipt.store_id !== payload.store_id || receipt.price_yen !== payload.price_yen
+              || receipt.is_member_price !== payload.is_member_price) {
+              throw new Error("数据库未返回匹配的报价回执，请重试。")
+            }
+          }
           successes.add(row.id)
         } catch (error) { errors.set(row.id, describeError(error)) }
       }
@@ -92,6 +103,12 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
     if (writes.length && errors.size === writes.length) throw new Error("本组写入全部失败，已暂停。请核对错误后重试。")
   }
   return saved
+}
+
+export function validNewShelfBarcode(code) {
+  const digits = catalogGtin(code)
+  if (!digits || /^0+$/.test(digits)) return false
+  return [...digits].reduce((sum, digit, i) => sum + Number(digit) * (i % 2 ? 1 : 3), 0) % 10 === 0
 }
 
 // Per-tab drafts survive reloads and are isolated by administrator. Store each

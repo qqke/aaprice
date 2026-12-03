@@ -69,3 +69,28 @@ test("draft snapshots preserve retry identities and remain below the session quo
   storeShelfDraft("a", [])
   assert.equal(storage.size, 0)
 })
+
+test("only matching DB receipts clear rows, and only checksum-valid missing products are registered", async () => {
+  const rows = ["4973167383476", "4973167383469", "4973167383483", "4973167383480"].map(code => create(shop, code, "4510"))
+  const sent = [], updates = new Map()
+  const saved = await saveShelfChunks(rows, {
+    lookup: async () => new Map([[rows[1].code, { product: { id: "known" } }], [rows[2].code, { error: "ambiguous" }]]),
+    write: async payload => {
+      sent.push(payload)
+      if (payload.product_id) return null
+      return { ...payload, product_id: "new-product" }
+    },
+    previous() { assert.fail() },
+    checkpoint(changes) { for (const [id, update] of changes) updates.set(id, update) },
+    complete({ successes, errors }) {
+      assert.deepEqual([...successes], [rows[0].id])
+      assert.match(errors.get(rows[1].id), /回执/)
+    },
+    active: () => true, describeError: e => e.message,
+  })
+  assert.equal(saved, 1)
+  assert.deepEqual(sent.map(p => p.id), rows.slice(0, 2).map(row => row.id))
+  assert.equal(sent[0].barcode, rows[0].code)
+  assert.equal(updates.get(rows[2].id).error, "ambiguous")
+  assert.match(updates.get(rows[3].id).error, /校验/)
+})

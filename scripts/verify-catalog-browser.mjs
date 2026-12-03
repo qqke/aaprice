@@ -47,7 +47,7 @@ try {
   const scannedStub = () => ({ ...product(missingJan, stubCompleted ? "已完善测试商品" : `待完善商品 · JAN ${missingJan}`), barcode: missingJan, image_url: "", needs_details: !stubCompleted })
   const shelfSize = process.env.SHELF_LOAD_TEST === "1" ? 10000 : 66
   const shelfWriteDelay = Number(process.env.SHELF_WRITE_DELAY_MS || 0)
-  const shelfCode = n => String(4910000000000 + n)
+  const shelfCode = n => n === 2 ? "4973167383483" : String(4910000000000 + n)
   const shelfLedger = new Map()
   let shelfTest = false, missingRecovered = false, shelfLookups = 0, shelfWrites = 0
   await page.route("https://r.jina.ai/**", route => route.fulfill({ status: route.request().url().includes("jancode.xyz") ? 404 : 200, contentType: "text/plain", body: "[別の商品](https://item.rakuten.co.jp/shop/4900000000000/)" }))
@@ -70,18 +70,25 @@ try {
         .filter(code => code.length === 13 && code.startsWith("491") && (missingRecovered || code !== shelfCode(1)))
       return route.fulfill({ json: codes.map(code => ({ id: code, barcode: code, name: code })) })
     }
-    if (shelfTest && table === "admin_upsert_price") {
+    if (shelfTest && ["admin_upsert_price", "admin_save_unlisted_shelf_price"].includes(table)) {
       if (shelfWriteDelay) await new Promise(resolve => setTimeout(resolve, shelfWriteDelay))
-      const value = body.payload
+      const value = { ...body.payload }
+      if (table === "admin_save_unlisted_shelf_price") {
+        assert.equal(value.barcode, shelfCode(2))
+        assert.equal(value.product_id, undefined)
+        value.product_id = value.barcode
+      }
+      const prior = shelfLedger.get(value.product_id)
       assert.equal(value.store_id, "default-store")
-      assert.equal(value.price_yen, value.product_id === shelfCode(0) && value.id ? 3600 : 3456)
-      assert.ok(value.id || !shelfLedger.has(value.product_id), "duplicate price snapshot")
+      assert.equal(value.price_yen, value.product_id === shelfCode(0) && prior ? 3600 : 3456)
+      assert.ok(value.id)
+      if (prior) assert.equal(value.id, prior.id, "retry must reuse the stored quote ID")
       shelfWrites++
-      shelfLedger.set(value.product_id, { ...value, id: "quote-" + value.product_id })
-      if (value.product_id === shelfCode(0) && !value.id) {
+      shelfLedger.set(value.product_id, value)
+      if (value.product_id === shelfCode(0) && !prior) {
         return route.fulfill({ status: 503, json: { message: "模拟提交后未收到回执" } })
       }
-      return route.fulfill({ json: { id: "quote-" + value.product_id } })
+      return route.fulfill({ json: value })
     }
     if (shelfTest && table === "prices" && url.searchParams.has("collected_at")) {
       const found = shelfLedger.get(url.searchParams.get("product_id").slice(3))
