@@ -1,6 +1,5 @@
 begin isolation level repeatable read read only;
-select json_build_array('stores',id,name,pref,city,address) from public.stores
-where id<>'sundrug-00000' and coalesce(name,'') !~* 'オンライン|online';
+select json_build_array('stores',id,name,pref,city,address,(id='sundrug-00000' or coalesce(name,'') ~* 'オンライン|online')) from public.stores;
 select json_build_array('products',id,barcode,name,category,pack)
 from public.products where not coalesce(needs_details,false)
 order by last_seen_at desc nulls last, updated_at desc nulls last, id;

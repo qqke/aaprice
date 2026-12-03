@@ -30,11 +30,11 @@ function categoryFor(raw) {
 }
 for await (const line of createInterface({input:createReadStream(process.argv[2]),crlfDelay:Infinity})) {
   if (!line.trim()) continue;
-  const [kind,id,a,b,c,d]=JSON.parse(line);
+  const [kind,id,a,b,c,d,online]=JSON.parse(line);
   seen[kind]++;
   if(kind==="stores") {
     const name=String(a??"").trim();
-    let area=String(c??"").trim() || String(b??"").trim();
+    let area=online ? "线上" : String(c??"").trim() || String(b??"").trim();
     if(!name || !area) continue;
     area=area.replace(/^(.+市).+区$/,"$1").slice(0,50);
     let row={area,name:name.slice(0,100)};
@@ -72,7 +72,7 @@ async function upload(kind,items) {
 }
 console.log("Source rows:",JSON.stringify(seen));
 for(const [kind,rows] of Object.entries(grouped)) {
-  const items=[...rows.values()].map(({address,...row})=>row);
+  const items=[...rows.values()].filter((row) => kind !== "products").map(({address,...row})=>row);
   let applied=0;
   for(let i=0;i<items.length;i+=2400){
     if(i>0 && i%24000===0){
