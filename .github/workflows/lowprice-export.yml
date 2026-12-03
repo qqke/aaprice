@@ -1,0 +1,27 @@
+name: Copy AAPRICE catalog to Lowprice
+on:
+  push:
+    branches: [lowprice-data-export]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Copy the read-only catalog snapshot
+        env:
+          PGDATABASE: ${{ secrets.SUPABASE_DB_URL }}
+          PGCONNECT_TIMEOUT: "12"
+        run: |
+          if [ -z "$PGDATABASE" ]; then
+            echo "::error::AAPRICE database connection is not configured"
+            exit 1
+          fi
+          psql -XAtq -v ON_ERROR_STOP=1 -f scripts/lowprice-export.sql > "$RUNNER_TEMP/lowprice.jsonl"
+          node scripts/lowprice-export.mjs "$RUNNER_TEMP/lowprice.jsonl"
