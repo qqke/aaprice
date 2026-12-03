@@ -23,5 +23,6 @@ jobs:
             echo "::error::AAPRICE database connection is not configured"
             exit 1
           fi
-          psql --dbname "$PGDATABASE" -XAtq -v ON_ERROR_STOP=1 -f scripts/lowprice-export.sql > "$RUNNER_TEMP/lowprice.jsonl"
+          db_uri="$(node -e 'const uri=new URL(process.env.PGDATABASE.trim().replace(/^["\x27]|["\x27]$/g,"")); uri.searchParams.set("sslmode","require"); process.stdout.write(uri.href)')"
+          psql --dbname "$db_uri" -XAtq -v ON_ERROR_STOP=1 -f scripts/lowprice-export.sql > "$RUNNER_TEMP/lowprice.jsonl"
           node scripts/lowprice-export.mjs "$RUNNER_TEMP/lowprice.jsonl"
