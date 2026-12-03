@@ -74,7 +74,7 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
         is_member_price: row.member, source: "manual", note: "价签快速录入", collected_at: row.collectedAt } })
     }
     checkpoint(updates)
-    const successes = new Set()
+    const successes = new Map()
     const errors = new Map()
     let cursor = 0
     async function worker() {
@@ -93,7 +93,7 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
               throw new Error("数据库未返回匹配的报价回执，请重试。")
             }
           }
-          successes.add(row.id)
+          successes.set(row.id, existing?.id || row.id)
         } catch (error) { errors.set(row.id, describeError(error)) }
       }
     }
@@ -109,6 +109,19 @@ export function validNewShelfBarcode(code) {
   const digits = catalogGtin(code)
   if (!digits || /^0+$/.test(digits)) return false
   return [...digits].reduce((sum, digit, i) => sum + Number(digit) * (i % 2 ? 1 : 3), 0) % 10 === 0
+}
+
+export function shelfReceiptCsv(items) {
+  function cell(value) {
+    const text = String(value)
+    const safe = /^\s*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text
+    return '"' + safe.replaceAll('"', '""') + '"'
+  }
+  const lines = ["商品条码,含税价格（日元）,门店,价格类型,报价ID"]
+  for (const row of items) {
+    lines.push([row.code, row.price, row.storeName, row.member ? "会员价" : "普通价", row.quoteId].map(cell).join(","))
+  }
+  return "\uFEFF" + lines.join("\r\n") + "\r\n"
 }
 
 // Per-tab drafts survive reloads and are isolated by administrator. Store each

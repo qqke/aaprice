@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { parseShelfList } from "../src/lib/admin-shelf-scan.mjs"
-import { mergeShelfEntries, readyShelfRows, saveShelfChunks, storeShelfDraft, readShelfDraft } from "../src/lib/shelf-throughput.mjs"
+import { mergeShelfEntries, readyShelfRows, saveShelfChunks, storeShelfDraft, readShelfDraft, shelfReceiptCsv } from "../src/lib/shelf-throughput.mjs"
 
 const shop = { id: "shop", name: "门店" }
 const create = (store, code, price) => ({ id: crypto.randomUUID(), store, code, price, member: false,
@@ -83,7 +83,7 @@ test("only matching DB receipts clear rows, and only checksum-valid missing prod
     previous() { assert.fail() },
     checkpoint(changes) { for (const [id, update] of changes) updates.set(id, update) },
     complete({ successes, errors }) {
-      assert.deepEqual([...successes], [rows[0].id])
+      assert.deepEqual([...successes], [[rows[0].id, rows[0].id]])
       assert.match(errors.get(rows[1].id), /回执/)
     },
     active: () => true, describeError: e => e.message,
@@ -93,4 +93,10 @@ test("only matching DB receipts clear rows, and only checksum-valid missing prod
   assert.equal(sent[0].barcode, rows[0].code)
   assert.equal(updates.get(rows[2].id).error, "ambiguous")
   assert.match(updates.get(rows[3].id).error, /校验/)
+})
+
+test("receipt CSV preserves raw codes and quotes spreadsheet cells safely", () => {
+  const csv = shelfReceiptCsv([{ code: "000096385074", price: 123, storeName: '=店,"分店"', member: true, quoteId: "quote-1" }])
+  assert.ok(csv.startsWith("\uFEFF商品条码"))
+  assert.ok(csv.endsWith(`"000096385074","123","'=店,""分店""","会员价","quote-1"\r\n`))
 })

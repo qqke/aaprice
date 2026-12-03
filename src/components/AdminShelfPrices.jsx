@@ -3,6 +3,7 @@ import { Camera, Image, Store, Plus, Save, ScanLine, LocateFixed } from "lucide-
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import ShelfStream from "@/components/ShelfStream"
+import ShelfSaveReceipt from "@/components/ShelfSaveReceipt"
 import { adminUpsertPrice, fetchProductByBarcode, fetchShelfProducts, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError } from "@/lib/aprice-api.mjs"
 import useStoreSearch from "@/components/useStoreSearch"
 import { isOnlineStore } from "@/lib/products.mjs"
@@ -37,6 +38,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const sheetInput = useRef(null)
   const [busy, setBusy] = useState("")
   const [status, setStatus] = useState("")
+  const [receipt, setReceipt] = useState(null)
   const [streaming, setStreaming] = useState(false)
   const [paste, setPaste] = useState("")
   const active = useRef(true)
@@ -377,6 +379,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     setBusy("save")
     setStatus("正在匹配商品并保存报价…")
     const started = performance.now()
+    const confirmed = []
     let savedCount = 0
     let problem = ""
     let lastStore
@@ -394,7 +397,10 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
             errors.has(row.id) ? { ...row, error: errors.get(row.id) } : row))
           savedCount = saved
           for (const row of chunk) {
-            if (successes.has(row.id)) lastStore = row.store.id
+            const quoteId = successes.get(row.id)
+            if (!quoteId) continue
+            lastStore = row.store.id
+            confirmed.push({ quoteId, code: productCode(row.code), price: Number(row.price), storeName: row.store.name, member: row.member })
           }
           const rate = Math.round(saved * 60000 / Math.max(1, performance.now() - started))
           setStatus("已处理 " + processed + " / " + total + "，成功 " + saved + " 条 · 写入 " + rate + " 条/分钟")
@@ -412,7 +418,10 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         setStatus("已保存 " + savedCount + " 条。" + (problem ? " " + problem : "")
           + (rows.current.length ? " 剩余 " + rows.current.length + " 条已保留，可编辑后重试。" : "")
           + (firstError ? " 条码 " + (firstError.code || "未填写") + "：" + firstError.error : ""))
-        if (savedCount) onSaved()
+        if (confirmed.length) {
+          setReceipt({ time: new Date(), items: confirmed })
+          onSaved()
+        }
       }
     }
   }
@@ -501,6 +510,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       </details>
       {draftWarning && <p role="status" className="text-sm text-destructive">{draftWarning}</p>}
       {status && (busy !== "scan" || recording) && <p role="status" className="rounded-lg bg-muted px-3 py-2 text-sm">{status}</p>}
+      {receipt && !recording && <ShelfSaveReceipt key={receipt.time.getTime()} receipt={receipt} />}
       <table className="w-full table-fixed border-collapse text-left text-sm">
         <thead className="border-y bg-muted/50"><tr>
           <th scope="col" className="w-[54%] px-1 py-2 sm:px-2">商品条码</th>
