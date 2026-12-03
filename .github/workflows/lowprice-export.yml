@@ -23,5 +23,5 @@ jobs:
             echo "::error::AAPRICE database connection is not configured"
             exit 1
           fi
-          psql -XAtq -v ON_ERROR_STOP=1 -f scripts/lowprice-export.sql > "$RUNNER_TEMP/lowprice.jsonl"
+          psql --dbname "$PGDATABASE" -XAtq -v ON_ERROR_STOP=1 -f scripts/lowprice-export.sql > "$RUNNER_TEMP/lowprice.jsonl"
           node scripts/lowprice-export.mjs "$RUNNER_TEMP/lowprice.jsonl"
