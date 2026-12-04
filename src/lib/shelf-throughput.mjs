@@ -81,11 +81,11 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
       while (cursor < writes.length && active()) {
         const { row, payload } = writes[cursor++]
         try {
-          // Older drafts may have a server-assigned quote ID. New writes use the
-          // draft row ID so a retry is safe even when the response was lost.
-          const existing = row.attempted && payload.product_id ? await previous(payload) : null
+          // Legacy drafts may point to a quote with a server-generated ID.
+          const existing = !row.stableWriteId && row.attempted && payload.product_id ? await previous(payload) : null
+          if (!active()) return
+          const id = existing?.id || row.id
           if (!existing?.id || existing.price_yen !== payload.price_yen) {
-            const id = existing?.id || row.id
             const receipt = await write({ ...payload, id })
             if (receipt?.id !== id || !receipt.product_id || (payload.product_id && receipt.product_id !== payload.product_id)
               || receipt.store_id !== payload.store_id || receipt.price_yen !== payload.price_yen
@@ -93,7 +93,7 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
               throw new Error("数据库未返回匹配的报价回执，请重试。")
             }
           }
-          successes.set(row.id, existing?.id || row.id)
+          successes.set(row.id, id)
         } catch (error) { errors.set(row.id, describeError(error)) }
       }
     }
@@ -133,7 +133,7 @@ export function storeShelfDraft(userId, rows) {
   const items = rows.map(row => {
     shops.set(row.store.id, row.store)
     return [row.id, row.store.id, row.code, row.price, row.member, row.collectedAt, row.attempted,
-      row.product?.id, row.product?.name, row.priceEdited, row.error]
+      row.product?.id, row.product?.name, row.priceEdited, row.error, row.stableWriteId || undefined]
   })
   sessionStorage.setItem(key, JSON.stringify([[...shops.values()], items]))
 }
@@ -144,9 +144,9 @@ export function readShelfDraft(userId) {
     if (!value) return []
     const [shops, items] = JSON.parse(value)
     const byId = new Map(shops.map(shop => [shop.id, shop]))
-    return items.map(([id, storeId, code, price, member, collectedAt, attempted, productId, name, priceEdited, error]) => ({
+    return items.map(([id, storeId, code, price, member, collectedAt, attempted, productId, name, priceEdited, error, stableWriteId]) => ({
       id, store: byId.get(storeId), code, price, member, collectedAt, attempted,
-      product: productId ? { id: productId, name } : null, priceEdited, error,
+      product: productId ? { id: productId, name } : null, priceEdited, error, ...(stableWriteId === true && { stableWriteId }),
     })).filter(row => row.store && row.id && row.collectedAt)
   } catch { return [] }
 }

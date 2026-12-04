@@ -19,7 +19,7 @@ test("initial catalog and pagination read products without ranking or location",
   assert.deepEqual(await search(), rows)
   assert.deepEqual(await search("", 30, { offset: 30 }), rows)
   assert.deepEqual(requests.map(({ path, query }) => [path, query.limit, query.offset]), [["products", 30, 0], ["products", 30, 30]])
-  assert.equal(requests[0].query.order, "last_seen_at.desc.nullslast,updated_at.desc")
+  assert.equal(requests[0].query.order, "last_seen_at.desc.nullslast,updated_at.desc,id.asc")
   await search("商品")
   assert.match(requests[2].query.or, /name.ilike.%商品%/)
 })

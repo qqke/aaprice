@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { createServer } from "node:http"
 import { access, readFile, mkdir } from "node:fs/promises"
 import { resolve, extname, sep } from "node:path"
 import { chromium } from "playwright-core"
@@ -10,23 +9,23 @@ import { verifyScannerBrowser } from "./verify-scanner-browser.mjs"
 const root = resolve(process.env.BUILD_DIR || "dist")
 await mkdir("artifacts/commercial-audit", { recursive: true })
 await access(resolve(root, "index.html"))
-const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".woff2": "font/woff2", ".svg": "image/svg+xml" }
-const server = createServer(async (req, res) => {
-  const path = new URL(req.url, "http://localhost").pathname
-  const file = resolve(root, "." + path + (path.endsWith("/") ? "index.html" : ""))
-  if (!file.startsWith(root + sep)) { res.writeHead(403).end(); return }
-  try { res.setHeader("Content-Type", mime[extname(file)] || "application/octet-stream"); res.end(await readFile(file)) }
-  catch { res.writeHead(404).end() }
-})
-await new Promise(r => server.listen(0, "127.0.0.1", r))
-const origin = `http://127.0.0.1:${server.address().port}`
+const origin = "https://aaprice.test"
+const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".woff2": "font/woff2", ".svg": "image/svg+xml" }
 const candidates = [process.env.CHROME_PATH, "C:/Program Files/Google/Chrome/Application/chrome.exe", "/usr/bin/google-chrome", "/usr/bin/chromium"].filter(Boolean)
 let executablePath
 for (const path of candidates) { try { await access(path); executablePath = path; break } catch {} }
-if (!executablePath) { server.close(); throw new Error("Chrome not found; set CHROME_PATH") }
+if (!executablePath) throw new Error("Chrome not found; set CHROME_PATH")
 const browser = await chromium.launch({ executablePath, headless: true })
 try {
   const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", hasTouch: true })
+  await page.route(origin + "/**", async (route) => {
+    const path = new URL(route.request().url()).pathname
+    const file = resolve(root, "." + path + (path.endsWith("/") ? "index.html" : ""))
+    if (!file.startsWith(root + sep)) return route.fulfill({ status: 403 })
+    const body = await readFile(file).catch(() => null)
+    if (!body) return route.fulfill({ status: 404 })
+    return route.fulfill({ contentType: mime[extname(file)] || "application/octet-stream", body })
+  })
   const errors = []
   page.on("pageerror", error => errors.push(error.message))
   await page.addInitScript(() => {
@@ -61,6 +60,7 @@ try {
   const storeCalls = []
   const savedPrices = []
   let releaseOldStore, failStoreSearch = false, failAdminTelemetry = true, failShelfStores = true
+  let telemetryLoads = 0
   await page.route("**/rest/v1/**", async route => {
     const request = route.request(), url = new URL(request.url()), body = request.postDataJSON()
     const table = url.pathname.split("/").at(-1)
@@ -97,7 +97,10 @@ try {
     }
     if (table === "user_price_logs" && request.method() === "POST") { savedPrices.push(body); return route.fulfill({ json: [{ id: "isolated-price", ...body }] }) }
     if (table === "register_scanned_product") { registrations++; stubRegistered = true; return route.fulfill({ json: scannedStub() }) }
-    if (adminFixture && failAdminTelemetry && table === "admin_fetch_telemetry_summary") return route.fulfill({ status: 503, json: { message: "统计服务暂不可用" } })
+    if (adminFixture && table === "admin_fetch_telemetry_summary") {
+      telemetryLoads++
+      if (failAdminTelemetry) return route.fulfill({ status: 503, json: { message: "统计服务暂不可用" } })
+    }
     if (adminFixture && failShelfStores && table === "search_public_stores" && body.payload.physical_only) return route.fulfill({ status: 503, json: { message: "门店查询暂不可用" } })
     if (adminFixture && table === "profiles") return route.fulfill({ json: [{ id: fixtureUserId, role: "admin", full_name: "隔离管理员" }] })
     if (adminFixture && table === "product_submissions") return route.fulfill({ json: stubCompleted ? [] : [{ id: "stub-review", barcode: missingJan, name: `待完善商品 · JAN ${missingJan}`, promoted_product_id: missingJan }] })
@@ -166,8 +169,7 @@ try {
   await searchShortcut.waitFor({ state: "hidden" })
   const filterToggle = page.getByRole("button", { name: /筛选与排序/ })
   await filterToggle.click()
-  await page.getByLabel("结果排序", { exact: true }).click()
-  await page.getByRole("option", { name: "最低价优先" }).click()
+  await page.getByLabel("结果排序", { exact: true }).selectOption("price")
   assert.notEqual(await page.locator("#catalog article h3").first().innerText(), "商品 0")
   await page.getByRole("slider", { name: "最高预算" }).press("Home")
   await page.getByRole("heading", { name: "商品 0", exact: true }).waitFor({ state: "hidden" })
@@ -398,6 +400,8 @@ try {
   await page.setViewportSize({ width: 390, height: 844 })
   const adminNav = page.getByRole("tablist", { name: "管理功能" })
   await page.getByRole("heading", { name: "价签快速录价" }).waitFor()
+  await page.getByText(/可从已加载的门店中手动选择/).waitFor()
+  assert.equal(telemetryLoads, 0, "the cold shelf workbench must not request business metrics")
   assert.equal(await adminNav.getByRole("tab", { name: "快速录价" }).getAttribute("aria-selected"), "true")
   assert.ok(await adminNav.evaluate(nav => nav.scrollWidth === nav.clientWidth), "all admin tabs fit on mobile")
   await adminNav.getByRole("tab", { name: "快速录价" }).focus()
@@ -426,8 +430,6 @@ try {
   const batchSave = page.getByRole("button", { name: "全部保存" })
   await page.locator('[data-save-state="empty"]').waitFor()
   assert.ok(await batchSave.isDisabled())
-  await page.getByText("未加载：使用统计", { exact: true }).click()
-  await page.getByText("使用统计：统计服务暂不可用", { exact: true }).waitFor()
   const scanButton = page.getByRole("button", { name: "连续扫描", exact: true })
   const shop = page.getByLabel("录价门店")
   assert.equal(await shop.inputValue(), "")
@@ -437,14 +439,20 @@ try {
   await shop.selectOption("default-store")
   await page.getByText(/^相机权限未开启/).waitFor()
   assert.ok(await scanButton.isEnabled())
+  await adminNav.getByRole("tab", { name: "业务" }).click()
+  await page.getByText("未加载：使用统计", { exact: true }).click()
+  await page.getByText("使用统计：统计服务暂不可用", { exact: true }).waitFor()
   failAdminTelemetry = false
   const beforeRetry = storeCalls.length
   await page.getByRole("button", { name: "重试未加载的数据" }).click()
   await page.getByText("未加载：使用统计", { exact: true }).waitFor({ state: "detached" })
   assert.equal(storeCalls.length, beforeRetry, "retry only the failed resource")
+  await adminNav.getByRole("tab", { name: "快速录价" }).click()
+  const retryStoreSearch = page.getByRole("button", { name: "重试门店搜索" })
+  await retryStoreSearch.waitFor()
   failShelfStores = false
-  await page.getByRole("button", { name: "重试门店搜索" }).click()
-  await page.getByRole("button", { name: "重试门店搜索" }).waitFor({ state: "detached" })
+  await retryStoreSearch.click()
+  await retryStoreSearch.waitFor({ state: "detached" })
   await shop.selectOption("")
   await scanButton.click()
   await page.getByRole("button", { name: "取消扫描" }).click()
@@ -598,4 +606,4 @@ try {
   }
   assert.deepEqual(errors, [])
   console.log("Browser checks passed: missing/broken product image placeholders, public price filtering/sorting, stale pagination, search links/reload, preview retry/empty state, visible commercial exposure, isolated auth callbacks, address maps/nearest store, bounded full-catalog store search, stale store responses/retry/selection retention, task/favorite store names, invalid physical selection rejection, Enter does not submit a price, complete account export, cached-location hydration, 6 responsive/theme views.")
-} finally { await browser.close(); server.closeAllConnections(); await new Promise(r => server.close(r)) }
+} finally { await browser.close() }

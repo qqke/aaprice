@@ -39,14 +39,6 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import { Slider } from "@/components/ui/slider"
-import {
   fetchPricesForProduct,
   fetchCommercialOffers,
   fetchCurrentProfile,
@@ -798,6 +790,9 @@ export default function CompareApp({ initialScan = false }) {
   const pendingScroll = useRef(null)
   const catalogView = useRef(null)
   const catalogEpoch = useRef(0)
+  const catalogOffset = useRef(0)
+  const nextPageRequest = useRef(null)
+  const [nextPageError, setNextPageError] = useState("")
   const [query, setQuery] = useState("")
   const searchInput = useRef(null)
   const filterToggle = useRef(null)
@@ -805,7 +800,7 @@ export default function CompareApp({ initialScan = false }) {
   const [segment, setSegment] = useState("全部")
   const [brand, setBrand] = useState("")
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [budget, setBudget] = useState([MAX_PRICE])
+  const [budget, setBudget] = useState(MAX_PRICE)
   const [sort, setSort] = useState("score")
   const [selected, setSelected] = useState([])
   const [savedProducts, setSavedProducts] = useState([])
@@ -830,7 +825,7 @@ export default function CompareApp({ initialScan = false }) {
   useEffect(() => {
     const input = searchInput.current
     const header = document.querySelector(".site-header")
-    if (!input || !header) return
+    if (!input || !header || typeof IntersectionObserver === "undefined") return
 
     // The sticky header covers the top of the scrollable viewport.
     const observer = new IntersectionObserver(([entry]) => {
@@ -840,7 +835,7 @@ export default function CompareApp({ initialScan = false }) {
     return () => observer.disconnect()
   }, [])
 
-  catalogView.current = { catalog, query, segment, brand, budget: budget[0], sort, filtersOpen, hasMore: catalogHasMore, userId: session?.user.id || null, location, loading: catalogLoading }
+  catalogView.current = { catalog, query, segment, brand, budget, sort, filtersOpen, hasMore: catalogHasMore, userId: session?.user.id || null, location, loading: catalogLoading }
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -860,11 +855,12 @@ export default function CompareApp({ initialScan = false }) {
       setLocation(currentLocation)
       setLocationStatus(currentLocation ? "ready" : "idle")
       if (saved) {
+        catalogOffset.current = saved.offset
         setCatalog(saved.catalog)
         setQuery(saved.query)
         setSegment(saved.segment)
         setBrand(saved.brand)
-        setBudget([Math.max(MIN_PRICE, Math.min(MAX_PRICE, saved.budget))])
+        setBudget(Math.max(MIN_PRICE, Math.min(MAX_PRICE, saved.budget)))
         setSort(saved.sort)
         setFiltersOpen(saved.filtersOpen)
         setCatalogHasMore(saved.hasMore)
@@ -885,7 +881,7 @@ export default function CompareApp({ initialScan = false }) {
     const saveView = () => {
       try {
         const view = catalogView.current
-        if (!initialScan && !view.loading && view.catalog.length) sessionStorage.setItem(CATALOG_STATE_KEY, JSON.stringify({ ...view, scrollY: window.scrollY, savedAt: Date.now() }))
+        if (!initialScan && !view.loading && view.catalog.length) sessionStorage.setItem(CATALOG_STATE_KEY, JSON.stringify({ ...view, offset: catalogOffset.current, scrollY: window.scrollY, savedAt: Date.now() }))
       } catch {}
     }
     window.addEventListener("pagehide", saveView)
@@ -966,7 +962,10 @@ export default function CompareApp({ initialScan = false }) {
     let active = true
     let unsubscribe = () => {}
     getSession().then((value) => { if (active) setSession(value) }).catch(() => {})
-    subscribeAuthState((value) => { if (active) setSession(value) }).then((stop) => { unsubscribe = stop }).catch(() => {})
+    subscribeAuthState((value) => { if (active) setSession(value) }).then((stop) => {
+      if (active) unsubscribe = stop
+      else stop()
+    }).catch(() => {})
     return () => { active = false; unsubscribe() }
   }, [])
 
@@ -975,10 +974,13 @@ export default function CompareApp({ initialScan = false }) {
     if (restoredQuery.current === query) { restoredQuery.current = null; return undefined }
     let active = true
     ++catalogEpoch.current
+    catalogOffset.current = 0
+    nextPageRequest.current = null
     setCatalogLoadingMore(false)
+    setNextPageError("")
+    setCatalogLoading(true)
+    setCatalogError("")
     const timer = setTimeout(async () => {
-      setCatalogLoading(true)
-      setCatalogError("")
       try {
         const rows = await searchProducts(query, 30, { curated: true })
         void recordTelemetryEvent("search_completed", { query_present: Boolean(query.trim()), result_count: rows.length }).catch(() => {})
@@ -986,6 +988,7 @@ export default function CompareApp({ initialScan = false }) {
           const products = rows.map(mapProductRow)
           const previews = await fetchPublicCatalogPricePreviews(products.map(({ id }) => id)).catch(() => ({}))
           if (!active) return
+          catalogOffset.current = rows.length
           setCatalog(products.map((product) => previews[product.id] ? { ...product, pricePreview: previews[product.id] } : product))
           setCatalogHasMore(rows.length === 30)
         }
@@ -998,7 +1001,7 @@ export default function CompareApp({ initialScan = false }) {
         if (active) setCatalogLoading(false)
       }
     }, query ? 300 : 0)
-    return () => { active = false; clearTimeout(timer) }
+    return () => { active = false; ++catalogEpoch.current; clearTimeout(timer) }
   }, [query, catalogRetry, catalogReady])
 
   const segments = useMemo(() => ["全部", ...new Set(catalog.map(getCatalogCategory))], [catalog])
@@ -1014,12 +1017,12 @@ export default function CompareApp({ initialScan = false }) {
   }, [sort, hasUnitPrices, hasPriceDifferences, hasStoreDistances])
   useEffect(() => {
     if (!catalogLoading && !catalogError && !hasCatalogPrices) {
-      setBudget([MAX_PRICE])
+      setBudget(MAX_PRICE)
       setSort("score")
     }
   }, [hasCatalogPrices, catalogLoading, catalogError])
 
-  const filtered = useMemo(() => filterProducts(catalog, { query: supabaseConfigured ? "" : query, segment, brand, maxPrice: budget[0] === MAX_PRICE ? Infinity : budget[0], sort, location }), [catalog, query, segment, brand, budget, sort, location])
+  const filtered = useMemo(() => filterProducts(catalog, { query: supabaseConfigured ? "" : query, segment, brand, maxPrice: budget === MAX_PRICE ? Infinity : budget, sort, location }), [catalog, query, segment, brand, budget, sort, location])
   const selectedProducts = selected.map((id) => {
     const current = catalog.find((product) => product.id === id)
     const saved = savedProducts.find((product) => product.id === id)
@@ -1029,7 +1032,7 @@ export default function CompareApp({ initialScan = false }) {
   const activeFilters = [
     segment !== "全部" && { key: "category", label: segment, clear: () => setSegment("全部") },
     brand && { key: "brand", label: brand, clear: () => setBrand("") },
-    budget[0] !== MAX_PRICE && { key: "budget", label: `预算 ≤ ${formatPrice(budget[0])}`, clear: () => setBudget([MAX_PRICE]) },
+    budget !== MAX_PRICE && { key: "budget", label: `预算 ≤ ${formatPrice(budget)}`, clear: () => setBudget(MAX_PRICE) },
     sort !== "score" && { key: "sort", label: sortLabels[sort], clear: () => setSort("score") },
   ].filter(Boolean)
 
@@ -1044,7 +1047,7 @@ export default function CompareApp({ initialScan = false }) {
   const resetFilters = () => {
     setSegment("全部")
     setBrand("")
-    setBudget([MAX_PRICE])
+    setBudget(MAX_PRICE)
     setSort("score")
   }
 
@@ -1114,20 +1117,32 @@ export default function CompareApp({ initialScan = false }) {
   }
 
   const loadMoreProducts = async () => {
-    if (catalogLoadingMore || catalogLoading) return
+    if (nextPageRequest.current !== null || catalogLoading || !catalogHasMore) return
     const epoch = catalogEpoch.current
+    nextPageRequest.current = epoch
     setCatalogLoadingMore(true)
-    setCatalogError("")
+    setNextPageError("")
     try {
-      const rows = await searchProducts(query, 30, { offset: catalog.length, curated: true })
+      const rows = await searchProducts(query, 30, { offset: catalogOffset.current, curated: true })
       const products = rows.map(mapProductRow)
       const previews = await fetchPublicCatalogPricePreviews(products.map(({ id }) => id)).catch(() => ({}))
       if (epoch !== catalogEpoch.current) return
-      setCatalog((items) => [...items, ...products.map((product) => previews[product.id] ? { ...product, pricePreview: previews[product.id] } : product).filter((row) => !items.some((item) => item.id === row.id))])
+      catalogOffset.current += rows.length
+      setCatalog((items) => {
+        const byId = new Map(items.map((item) => [item.id, item]))
+        for (const product of products) {
+          if (!byId.has(product.id)) {
+            const pricePreview = previews[product.id]
+            byId.set(product.id, pricePreview ? { ...product, pricePreview } : product)
+          }
+        }
+        return [...byId.values()]
+      })
       setCatalogHasMore(rows.length === 30)
     } catch (error) {
-      if (epoch === catalogEpoch.current) setCatalogError(friendlyApiError(error))
+      if (epoch === catalogEpoch.current) setNextPageError(friendlyApiError(error))
     } finally {
+      if (nextPageRequest.current === epoch) nextPageRequest.current = null
       if (epoch === catalogEpoch.current) setCatalogLoadingMore(false)
     }
   }
@@ -1209,8 +1224,8 @@ export default function CompareApp({ initialScan = false }) {
               <div id="catalog-filters" hidden={!filtersOpen}>
                 <div className={`mt-4 grid grid-cols-1 gap-5 rounded-2xl border bg-card p-4 sm:p-5 ${hasCatalogPrices ? "md:grid-cols-[1.3fr_1fr_0.9fr]" : "md:grid-cols-[1.3fr_1fr]"}`}>
                   <div><p className="text-sm font-medium">商品分类 <span className="font-normal text-muted-foreground">· 当前已加载商品</span></p><div className="mt-3 flex flex-wrap gap-2">{segments.map((item) => <Button key={item} variant={segment === item ? "default" : "outline"} size="sm" onClick={() => setSegment(item)} aria-pressed={segment === item} className="max-w-full truncate">{item}</Button>)}</div><label className="mt-4 block text-sm font-medium" htmlFor="brand-filter">品牌 / 厂商</label><select id="brand-filter" className="mt-2 h-11 w-full min-w-0 rounded-lg border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" value={brand} onChange={(event) => setBrand(event.target.value)}><option value="">全部品牌 / 厂商</option>{brands.map((item) => <option key={item} value={item}>{item}</option>)}</select></div>
-                  {hasCatalogPrices ? <><div><div className="flex items-center justify-between gap-3"><span className="text-sm font-medium">最高预算</span><span className="font-mono text-sm">{budget[0] === MAX_PRICE ? "不限" : formatPrice(budget[0])}</span></div><Slider aria-label="最高预算" aria-valuetext={budget[0] === MAX_PRICE ? "不限" : formatPrice(budget[0])} value={budget} onValueChange={setBudget} min={MIN_PRICE} max={MAX_PRICE} step={100} className="mt-5" /></div>
-                  <div><label htmlFor="sort" className="mb-2 block text-sm font-medium">结果排序</label><Select value={sort} onValueChange={setSort}><SelectTrigger id="sort" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="score">默认顺序</SelectItem><SelectItem value="price">最低价优先</SelectItem>{hasUnitPrices && <SelectItem value="unit">单位价优先</SelectItem>}{hasPriceDifferences && <SelectItem value="saving">差价最大</SelectItem>}{hasStoreDistances && <SelectItem value="distance">离我最近</SelectItem>}</SelectContent></Select><p className="mt-2 text-xs text-muted-foreground">价格排序使用已显示报价或近期价格概览。</p></div></> : <p className="text-sm text-muted-foreground">价格筛选将在查价后启用。</p>}
+                  {hasCatalogPrices ? <><div><div className="flex items-center justify-between gap-3"><span className="text-sm font-medium">最高预算</span><span className="font-mono text-sm">{budget === MAX_PRICE ? "不限" : formatPrice(budget)}</span></div><input type="range" aria-label="最高预算" aria-valuetext={budget === MAX_PRICE ? "不限" : formatPrice(budget)} value={budget} onChange={(event) => setBudget(event.target.valueAsNumber)} min={MIN_PRICE} max={MAX_PRICE} step={100} className="mt-2 h-11 w-full cursor-pointer accent-primary" /></div>
+                  <div><label htmlFor="sort" className="mb-2 block text-sm font-medium">结果排序</label><select id="sort" value={sort} onChange={(event) => setSort(event.target.value)} className="h-11 w-full rounded-lg border bg-background px-3 text-sm"><option value="score">默认顺序</option><option value="price">最低价优先</option>{hasUnitPrices && <option value="unit">单位价优先</option>}{hasPriceDifferences && <option value="saving">差价最大</option>}{hasStoreDistances && <option value="distance">离我最近</option>}</select><p className="mt-2 text-xs text-muted-foreground">价格排序使用已显示报价或近期价格概览。</p></div></> : <p className="text-sm text-muted-foreground">价格筛选将在查价后启用。</p>}
                   <div className="flex justify-end md:col-span-full">
                     <Button className="w-full sm:w-auto" onClick={() => { setFiltersOpen(false); filterToggle.current?.focus() }}>查看结果</Button>
                   </div>
@@ -1222,7 +1237,7 @@ export default function CompareApp({ initialScan = false }) {
               {catalogError && <div className="mb-5 rounded-xl border border-destructive/25 bg-destructive/5 px-4 py-4 text-sm" role="alert"><p className="font-semibold">商品目录暂时无法加载</p><p className="mt-1 text-muted-foreground">请重试；如果仍未恢复，也可以直接在上方搜索商品或输入 JAN 码。</p><div className="mt-3 flex flex-wrap gap-2"><Button variant="outline" onClick={() => setCatalogRetry((value) => value + 1)} disabled={catalogLoading}><RotateCcw />重新加载</Button><Button variant="ghost" onClick={() => document.getElementById("product-search")?.focus()}>开始搜索</Button></div></div>}
               {catalogLoading && !catalog.length && <div className="grid gap-5 md:grid-cols-2" aria-hidden="true">{[0, 1].map((item) => <div key={item} className="grid grid-cols-[88px_minmax(0,1fr)] gap-4 rounded-2xl border bg-card p-4 sm:grid-cols-[120px_minmax(0,1fr)] sm:gap-5 sm:p-5"><div className="aspect-square animate-pulse rounded-lg bg-muted" /><div className="space-y-4"><div className="h-3 w-20 animate-pulse rounded bg-muted" /><div className="h-6 w-3/4 animate-pulse rounded bg-muted" /><div className="h-16 animate-pulse rounded-xl bg-muted" /></div></div>)}</div>}
               <motion.div layout={reduceMotion ? false : "position"} className="grid gap-5 md:grid-cols-2"><AnimatePresence mode="popLayout">{filtered.map((product, index) => <ProductCard key={product.id} product={product} featured={index === 0} selected={selected.includes(product.id)} selectionFull={selected.length >= MAX_COMPARE} onToggle={toggleProduct} reduceMotion={reduceMotion} location={location} priceLoading={priceLoading[product.id]} priceChecked={priceChecked[product.id]} priceError={priceErrors[product.id]} onLoadPrices={loadPrices} session={session} />)}</AnimatePresence></motion.div>
-              {!catalogLoading && !catalogError && catalogHasMore && <div className="mt-8 flex justify-center"><Button variant="outline" size="lg" onClick={loadMoreProducts} disabled={catalogLoadingMore}>{catalogLoadingMore && <LoaderCircle className="animate-spin" />}{catalogLoadingMore ? "正在加载" : "加载更多商品"}</Button></div>}
+              {!catalogLoading && !catalogError && catalogHasMore && <div className="mt-8 grid justify-items-center gap-2">{nextPageError && <p role="alert" className="text-sm text-destructive">{nextPageError}</p>}<Button variant="outline" size="lg" onClick={loadMoreProducts} disabled={catalogLoadingMore}>{catalogLoadingMore && <LoaderCircle className="animate-spin" />}{catalogLoadingMore ? "正在加载" : nextPageError ? "重试加载更多" : "加载更多商品"}</Button></div>}
               {!catalogLoading && !catalogError && !filtered.length && <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="grid min-h-80 place-items-center rounded-2xl border border-dashed bg-muted/30 p-8 text-center"><div><Pill className="mx-auto size-8 text-muted-foreground" /><h3 className="mt-4 text-lg font-semibold">没有符合条件的商品</h3><p className="mt-2 text-sm text-muted-foreground">{query.trim() ? <>没有找到“<span className="font-medium text-foreground">{query.trim()}</span>”，可以检查名称、品牌或 JAN 码。</> : "换品牌、分类或价格条件试试。"}</p><div className="mt-5 flex flex-wrap justify-center gap-2">{query.trim() && <Button variant="outline" onClick={() => { setQuery(""); document.getElementById("product-search")?.focus() }}>清除搜索</Button>}{activeFilters.length > 0 && <Button onClick={resetFilters}>清除全部筛选</Button>}</div></div></motion.div>}
             </div>
           </div>

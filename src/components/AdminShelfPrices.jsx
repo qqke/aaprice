@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import ShelfStream from "@/components/ShelfStream"
 import ShelfSaveReceipt from "@/components/ShelfSaveReceipt"
-import { adminUpsertPrice, fetchProductByBarcode, fetchShelfProducts, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError } from "@/lib/aprice-api.mjs"
+import { adminUpsertPrice, fetchProductByBarcode, fetchShelfProducts, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError, searchStores } from "@/lib/aprice-api.mjs"
 import useStoreSearch from "@/components/useStoreSearch"
 import { isOnlineStore } from "@/lib/products.mjs"
 import { readLocation, requestLocation } from "@/lib/location.mjs"
@@ -13,7 +13,7 @@ import { mergeShelfEntries, quoteKey, readyShelfRows, readShelfDraft, saveShelfC
 import { createShelfReader, makeShelfPriceImage, parseShelfList, productCode, recentShelfStore, shelfBatchState, validShelfPrice } from "@/lib/admin-shelf-scan.mjs"
 
 function newRow(store, code = "", price = "") {
-  return { id: crypto.randomUUID(), store, code, price, product: null, member: false,
+  return { id: crypto.randomUUID(), stableWriteId: true, store, code, price, product: null, member: false,
     priceEdited: Boolean(price), attempted: false, error: "", lookupMessage: "", collectedAt: new Date().toISOString() }
 }
 
@@ -28,6 +28,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const [waitingForStore, setWaitingForStore] = useState(false)
   const [cameraStatus, setCameraStatus] = useState("")
   const [query, setQuery] = useState("")
+  const [backupStores, setBackupStores] = useState([])
   const [storeStatus, setStoreStatus] = useState("")
   const [queue, setQueue] = useState(() => readShelfDraft(userId))
   const rows = useRef(queue)
@@ -120,12 +121,21 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   }, [userId])
 
   const storeSearch = useStoreSearch(query, { enabled: visible, location, physicalOnly: true })
+  useEffect(() => {
+    if (!storeSearch.error || loadedStores.length || backupStores.length) return
+    let active = true
+    searchStores("", 500).then((result) => {
+      if (active) setBackupStores(result)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [storeSearch.error, loadedStores.length, backupStores.length])
+
   const cachedMatches = useMemo(() => {
     if (!storeSearch.error) return []
     const term = query.trim().normalize("NFKC").toLowerCase()
-    return loadedStores.filter(store => !isOnlineStore(store) && [store.name, store.chain_name, store.pref, store.city, store.address]
+    return (loadedStores.length ? loadedStores : backupStores).filter(store => !isOnlineStore(store) && [store.name, store.chain_name, store.pref, store.city, store.address]
       .some(value => String(value || "").normalize("NFKC").toLowerCase().includes(term))).slice(0, 100)
-  }, [storeSearch.error, loadedStores, query])
+  }, [storeSearch.error, loadedStores, backupStores, query])
   const stores = storeSearch.error ? cachedMatches : storeSearch.rows
   useEffect(() => {
     const nearest = stores[0]

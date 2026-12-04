@@ -100,3 +100,33 @@ test("receipt CSV preserves raw codes and quotes spreadsheet cells safely", () =
   assert.ok(csv.startsWith("\uFEFF商品条码"))
   assert.ok(csv.endsWith(`"000096385074","123","'=店,""分店""","会员价","quote-1"\r\n`))
 })
+
+test("lost receipts retry with the draft ID, while pre-upgrade drafts can recover a prior ID", async () => {
+  const modern = { ...create(shop, "4973167383476", "4510"), stableWriteId: true, product: { id: "known" } }
+  const legacy = { ...create(shop, "4973167383469", "200"), attempted: true, product: { id: "legacy" } }
+  const ledger = new Map()
+  let lostReceipt = true
+  const handlers = {
+    lookup() { assert.fail("already-matched products should not be searched again") },
+    async write(payload) {
+      ledger.set(payload.id, payload)
+      if (lostReceipt) throw new Error("connection closed after commit")
+      return payload
+    },
+    async previous(payload) {
+      assert.equal(payload.product_id, "legacy")
+      return { id: "legacy-id", price_yen: 200 }
+    },
+    checkpoint(updates) { Object.assign(modern, updates.get(modern.id)) },
+    complete() {},
+    active: () => true,
+    describeError: (error) => error.message,
+  }
+  await assert.rejects(saveShelfChunks([modern], handlers), /已暂停/)
+  assert.equal(modern.attempted, true)
+  lostReceipt = false
+  modern.price = "4600"
+  assert.equal(await saveShelfChunks([modern, legacy], handlers), 2)
+  assert.equal(ledger.size, 1)
+  assert.equal(ledger.get(modern.id).price_yen, 4600)
+})

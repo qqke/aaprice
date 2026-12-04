@@ -18,6 +18,7 @@ export function readCatalogState(raw, now = Date.now()) {
       sort: ["score", "price", "unit", "saving", "distance"].includes(value.sort) ? value.sort : "score",
       filtersOpen: value.filtersOpen === true,
       hasMore: value.hasMore === true,
+      offset: Number.isSafeInteger(value.offset) && value.offset >= value.catalog.length ? value.offset : value.catalog.length,
       scrollY: Number.isFinite(value.scrollY) ? Math.max(0, value.scrollY) : 0,
     }
   } catch { return null }

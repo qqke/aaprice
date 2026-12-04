@@ -35,7 +35,7 @@ function buildUrl(path, query = {}) {
 async function request(path, { method = "GET", query, body, token, prefer, signal } = {}) {
   const response = await fetch(buildUrl(path, query), {
     method,
-    signal,
+    signal: signal || AbortSignal.timeout(15000),
     headers: {
       apikey: SUPABASE_ANON_KEY,
       Authorization: `Bearer ${token || SUPABASE_ANON_KEY}`,
@@ -98,8 +98,8 @@ export function parseCommercialOfferRows(value) {
 }
 
 export async function searchProducts(term = "", limit = 30, { offset = 0, curated = false } = {}) {
-  const boundedLimit = Math.max(1, Math.min(Number(limit) || 30, 500))
-  const boundedOffset = Math.max(0, Number(offset) || 0)
+  const boundedLimit = Math.max(1, Math.min(Math.trunc(Number(limit)) || 30, 500))
+  const boundedOffset = Number.isSafeInteger(Number(offset)) ? Math.max(0, Number(offset)) : 0
   const value = String(term || "").trim()
   if (!value && curated) {
     try { return await rpc("fetch_public_ranked_products", { payload: { limit: Math.min(boundedLimit, 100), offset: boundedOffset } }) }
@@ -107,7 +107,7 @@ export async function searchProducts(term = "", limit = 30, { offset = 0, curate
   }
   const query = {
     select: "*",
-    order: "last_seen_at.desc.nullslast,updated_at.desc",
+    order: "last_seen_at.desc.nullslast,updated_at.desc,id.asc",
     limit: boundedLimit,
     offset: boundedOffset,
   }
@@ -818,6 +818,7 @@ export function offersFromPriceRows(rows = []) {
 
 export function friendlyApiError(error) {
   const message = String(error?.message || error || "")
+  if (error?.name === "TimeoutError") return "请求超时，请稍后重试。"
   if (/invalid login credentials/i.test(message)) return "邮箱或密码不正确。"
   if (/insufficient|credit|quota/i.test(message)) return "价格查询额度不足，请稍后再试。"
   if (/no_price_tasks_available/i.test(message)) return "当前没有可领取的补价任务。"
