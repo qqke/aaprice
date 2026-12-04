@@ -1,8 +1,9 @@
 import { motion } from "motion/react"
 import { ArrowRight, CheckCircle2, Eye, EyeOff, LoaderCircle, LogOut, Mail, UserPlus } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 
 import AppShell from "@/components/AppShell"
+import Turnstile from "@/components/Turnstile"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -16,8 +17,6 @@ import {
   signOut,
   signUpWithEmailPassword,
   subscribeAuthState,
-  turnstileEnabled,
-  turnstileSiteKey,
   updatePassword,
 } from "@/lib/aprice-api.mjs"
 import { appPath, safeReturnPath } from "@/lib/paths.mjs"
@@ -27,44 +26,6 @@ const copy = {
   register: ["创建账号", "注册后通过邮件确认即可使用。", "注册", "已有账号？登录"],
   resetRequest: ["找回密码", "发送密码重置邮件到注册邮箱。", "发送重置邮件", "返回登录"],
   reset: ["设置新密码", "为当前重置会话设置新密码。", "更新密码", "返回登录"],
-}
-
-function Turnstile({ onToken }) {
-  const mountRef = useRef(null)
-  const widgetRef = useRef(null)
-  useEffect(() => {
-    if (!turnstileEnabled) return undefined
-    let active = true
-    const render = () => {
-      if (!active || !mountRef.current || !window.turnstile || widgetRef.current !== null) return
-      widgetRef.current = window.turnstile.render(mountRef.current, {
-        sitekey: turnstileSiteKey,
-        callback: (token) => onToken(String(token || "")),
-        "expired-callback": () => onToken(""),
-        "error-callback": () => onToken(""),
-      })
-    }
-    if (window.turnstile) render()
-    else {
-      let script = document.querySelector("script[data-aprice-turnstile]")
-      if (!script) {
-        script = document.createElement("script")
-        script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
-        script.async = true
-        script.defer = true
-        script.dataset.apriceTurnstile = "true"
-        document.head.append(script)
-      }
-      script.addEventListener("load", render, { once: true })
-    }
-    return () => {
-      active = false
-      if (widgetRef.current !== null) window.turnstile?.remove(widgetRef.current)
-      widgetRef.current = null
-      onToken("")
-    }
-  }, [])
-  return turnstileEnabled ? <div ref={mountRef} className="min-h-[65px]" aria-label="人机验证" /> : null
 }
 
 export default function AuthApp() {
@@ -83,32 +44,39 @@ export default function AuthApp() {
   const [redirectPath, setRedirectPath] = useState("")
 
   useEffect(() => {
-    const initialMode = new URLSearchParams(window.location.search).get("mode")
-    const requestedRedirect = new URLSearchParams(window.location.search).get("redirect") || ""
-    setRedirectPath(safeReturnPath(requestedRedirect))
-    if (new URLSearchParams(window.location.search).has("error") || new URLSearchParams(window.location.hash.slice(1)).has("error")) {
+    const params = new URLSearchParams(window.location.search)
+    const initialMode = params.get("mode")
+    setRedirectPath(safeReturnPath(params.get("redirect") || ""))
+    if (params.has("error") || new URLSearchParams(window.location.hash.slice(1)).has("error")) {
       setStatusType("error")
       setStatus("验证链接无效或已过期，请重新登录或申请新邮件。")
     }
     if (["register", "resetRequest", "reset"].includes(initialMode)) setMode(initialMode)
-    let active = true
-    let unsubscribe = () => {}
-    getSession().then(async (value) => {
-      if (!active) return
-      setSession(value)
-      if (value) setProfile(await fetchCurrentProfile())
-    }).catch((error) => { setStatusType("error"); setStatus(friendlyApiError(error)) }).finally(() => { if (active) setSessionLoading(false) })
-    subscribeAuthState(async (value) => {
-      if (!active) return
-      setSession(value)
-      setProfile(value ? await fetchCurrentProfile().catch(() => null) : null)
-    }).then((stop) => { unsubscribe = stop }).catch((error) => {
+    let active = true, unsubscribe
+    const update = (value) => { if (active) setSession(value) }
+    const onError = (error) => {
       if (!active) return
       setStatusType("error")
       setStatus(friendlyApiError(error))
-    })
-    return () => { active = false; unsubscribe() }
+    }
+    getSession().then(update).catch(onError).finally(() => { if (active) setSessionLoading(false) })
+    subscribeAuthState(update).then((stop) => {
+      if (active) unsubscribe = stop
+      else stop()
+    }).catch(onError)
+    return () => { active = false; unsubscribe?.() }
   }, [])
+
+  const userId = session?.user.id
+  useEffect(() => {
+    setProfile(null)
+    if (!userId) return
+    let active = true
+    fetchCurrentProfile().then((value) => {
+      if (active && value?.id === userId) setProfile(value)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [userId])
 
   const switchMode = (next) => {
     if (loading) return
@@ -133,7 +101,6 @@ export default function AuthApp() {
       if (mode === "login") {
         const value = await signInWithEmailPassword(email.trim(), password, captchaToken)
         setSession(value)
-        setProfile(await fetchCurrentProfile())
         await recordTelemetryEvent("login_completed", { source: redirectPath ? "redirect" : "direct" }).catch(() => {})
         if (redirectPath) window.location.assign(redirectPath)
       } else if (mode === "register") {

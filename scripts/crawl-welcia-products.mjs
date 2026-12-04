@@ -1,8 +1,8 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { writeFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { validGtin } from "./import-new-products.mjs"
 import { databaseProcess } from "./sync-sundrug.mjs"
-import { robotsAllow } from "./crawl-drugstores.mjs"
+import { catalogRequests } from "./lib/catalog-requests.mjs"
 
 const origin = "https://www.e-welcia.com"
 const decode = s => s.replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
@@ -32,33 +32,10 @@ export function parseWelciaList(html) {
 async function main() {
   const out = process.argv.find(a => a.startsWith("--out="))?.slice(6) || "artifacts/products-round4-2026-10-22"
   const cache = `${out}/welcia-cache`
-  await mkdir(cache, { recursive: true })
   const report = { generatedAt: new Date().toISOString(), origin, listPages: 0, sitemapPages: 0, failures: [], excluded: [], complete: false }
-  const response = await fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(30000) })
-  if (!response.ok && response.status !== 404) throw Error(`robots HTTP ${response.status}`)
-  const robots = response.status === 404 ? "" : await response.text()
-  let nextRequest = 0
-  async function load(url, key) {
-    if (!robotsAllow(robots, url)) throw Error(`robots disallows ${url}`)
-    const file = `${cache}/${key}`
-    try { return await readFile(file, "utf8") } catch {}
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const wait = Math.max(0, nextRequest - Date.now())
-      nextRequest = Math.max(nextRequest, Date.now()) + 500
-      await new Promise(r => setTimeout(r, wait))
-      const r = await fetch(url, { signal: AbortSignal.timeout(30000) })
-      if (r.status === 429) { await new Promise(r => setTimeout(r, 10000 * (attempt + 1))); continue }
-      if (!r.ok) throw Error(`HTTP ${r.status} ${url}`)
-      const text = await r.text()
-      await writeFile(file, text)
-      return text
-    }
-    throw Error(`Rate limited ${url}`)
-  }
-  async function parallel(items, fn) {
-    let cursor = 0
-    await Promise.all([0, 1].map(async () => { while (cursor < items.length) { const item = items[cursor++]; try { await fn(item) } catch (e) { report.failures.push({ item, error: e.message }) } } }))
-  }
+  const { load, parallel } = await catalogRequests(origin, cache, {
+    failures: report.failures,
+  })
   const known = new Set(JSON.parse(databaseProcess(process.env.AAPRICE_DB_URL, "\\set QUIET 1\n\\pset tuples_only on\n\\pset format unaligned\nselect coalesce(json_agg(barcode),'[]'::json) from public.products;")).map(v => v.padStart(14, "0")))
   const first = parseWelciaList(await load(`${origin}/products/list?disp_number=100&pageno=1`, "list-1.html"))
   if (!first.total || first.products.length + first.excluded.length !== 100) throw Error("List count/page size missing")

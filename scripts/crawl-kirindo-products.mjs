@@ -1,8 +1,8 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { writeFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { validGtin } from "./import-new-products.mjs"
 import { databaseProcess } from "./sync-sundrug.mjs"
-import { robotsAllow } from "./crawl-drugstores.mjs"
+import { catalogRequests } from "./lib/catalog-requests.mjs"
 
 const origin = "https://www.kirindo-shop.com"
 const decode = value => value.replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
@@ -29,34 +29,11 @@ export function parseKirindoProduct(html, sourceUrl) {
 async function main() {
   const out = process.argv.find(a => a.startsWith("--out="))?.slice(6) || "artifacts/products-round3-2026-10-22"
   const cache = `${out}/kirindo-cache`
-  await mkdir(cache, { recursive: true })
   const report = { generatedAt: new Date().toISOString(), source: origin, listPages: 0, detailPages: 0, failures: [], excluded: [], complete: false }
-  const robotsResponse = await fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(30000) })
-  if (!robotsResponse.ok && robotsResponse.status !== 404) throw Error(`robots.txt HTTP ${robotsResponse.status}`)
-  const robots = robotsResponse.status === 404 ? "" : await robotsResponse.text()
-  report.robotsStatus = robotsResponse.status
-  let nextRequest = 0
-  async function load(url, key) {
-    if (!robotsAllow(robots, url)) throw Error(`robots.txt disallows ${url}`)
-    const file = `${cache}/${key}.html`
-    try { return await readFile(file, "utf8") } catch {}
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const delay = Math.max(0, nextRequest - Date.now())
-      nextRequest = Math.max(nextRequest, Date.now()) + 500
-      await new Promise(r => setTimeout(r, delay))
-      const response = await fetch(url, { signal: AbortSignal.timeout(30000) })
-      if (response.status === 429) { await new Promise(r => setTimeout(r, 10000 * (attempt + 1))); continue }
-      if (!response.ok) throw Error(`HTTP ${response.status}: ${url}`)
-      const html = await response.text()
-      await writeFile(file, html)
-      return html
-    }
-    throw Error(`Rate limited: ${url}`)
-  }
-  async function parallel(items, fn) {
-    let cursor = 0
-    await Promise.all([0, 1].map(async () => { while (cursor < items.length) { const item = items[cursor++]; try { await fn(item) } catch (error) { report.failures.push({ item, error: error.message }) } } }))
-  }
+  const { load, parallel, robotsStatus } = await catalogRequests(origin, cache, {
+    failures: report.failures, fileName: (_, key) => key + ".html",
+  })
+  report.robotsStatus = robotsStatus
   const first = parseKirindoList(await load(`${origin}/p/search?page=1&sort=latest`, "list-1"))
   if (!first.total || !first.products.length) throw Error("Missing catalog count/products")
   const listings = new Map(first.products.map(p => [p.url, p]))

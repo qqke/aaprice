@@ -1,9 +1,8 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { gunzipSync } from "node:zlib"
+import { writeFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { validGtin } from "./import-new-products.mjs"
 import { databaseProcess } from "./sync-sundrug.mjs"
-import { robotsAllow } from "./crawl-drugstores.mjs"
+import { catalogRequests } from "./lib/catalog-requests.mjs"
 
 const origin = "https://tomods-ap.com"
 const decode = s => s.replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
@@ -41,39 +40,10 @@ export function verifyTomodsProduct(html, expected) {
 async function main() {
   const out = process.argv.find(a => a.startsWith("--out="))?.slice(6) || "artifacts/products-round4-2026-10-22"
   const cache = `${out}/tomods-cache`
-  await mkdir(cache, { recursive: true })
   const report = { generatedAt: new Date().toISOString(), origin, categories: [], failures: [], excluded: [], listPages: 0, detailPages: 0, complete: false }
-  const robotsResponse = await fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(30000) })
-  if (!robotsResponse.ok && robotsResponse.status !== 404) throw Error(`robots HTTP ${robotsResponse.status}`)
-  const robots = robotsResponse.status === 404 ? "" : await robotsResponse.text()
-  let nextRequest = 0, requestInterval = 500, workerLimit = 4
-  async function load(url, key) {
-    if (!robotsAllow(robots, url)) throw Error(`robots disallows ${url}`)
-    const file = `${cache}/${key}`
-    try { return await readFile(file, "utf8") } catch {}
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const wait = Math.max(0, nextRequest - Date.now())
-      nextRequest = Math.max(nextRequest, Date.now()) + requestInterval
-      await new Promise(r => setTimeout(r, wait))
-      const response = await fetch(url, { signal: AbortSignal.timeout(30000) })
-      if (response.status === 429) {
-        requestInterval = 1000; workerLimit = 2
-        nextRequest = Math.max(nextRequest, Date.now() + 10000 * (attempt + 1))
-        await new Promise(r => setTimeout(r, 10000 * (attempt + 1)))
-        continue
-      }
-      if (!response.ok) throw Error(`HTTP ${response.status} ${url}`)
-      const bytes = new Uint8Array(await response.arrayBuffer())
-      const text = url.endsWith(".gz") ? gunzipSync(bytes).toString() : new TextDecoder().decode(bytes)
-      await writeFile(file, text)
-      return text
-    }
-    throw Error(`Rate limited ${url}`)
-  }
-  async function parallel(items, fn, workers = 2) {
-    let cursor = 0
-    await Promise.all(Array.from({ length: workers }, (_, id) => id).map(async id => { while (cursor < items.length && id < workerLimit) { const item = items[cursor++]; try { await fn(item) } catch (e) { report.failures.push({ item, error: e.message }) } } }))
-  }
+  const { load, parallel } = await catalogRequests(origin, cache, {
+    failures: report.failures, rateLimit: "slow",
+  })
   const known = new Set(JSON.parse(databaseProcess(process.env.AAPRICE_DB_URL, "\\set QUIET 1\n\\pset tuples_only on\n\\pset format unaligned\nselect coalesce(json_agg(barcode),'[]'::json) from public.products;")).map(v => v.padStart(14, "0")))
   const home = await load(origin, "home.html")
   const categories = [...new Set([...home.matchAll(/href="(\/shop\/c\/c\d{2}\/)"/g)].map(m => m[1]))]

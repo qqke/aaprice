@@ -1,9 +1,8 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { createHash } from "node:crypto"
+import { writeFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { validGtin } from "./import-new-products.mjs"
 import { databaseProcess } from "./sync-sundrug.mjs"
-import { robotsAllow } from "./crawl-drugstores.mjs"
+import { catalogRequests, contentFile } from "./lib/catalog-requests.mjs"
 
 const origin = "https://netshop.create-sd.co.jp"
 const decode = s => s.replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
@@ -49,33 +48,11 @@ export function parseCreateCategory(html) {
 async function main() {
   const out = process.argv.find(a => a.startsWith("--out="))?.slice(6) || "artifacts/products-round5-2026-10-25"
   const cache = `${out}/create-cache`
-  await mkdir(cache, { recursive: true })
   const report = { generatedAt: new Date().toISOString(), origin, categories: [], failures: [], excluded: [], listPages: 0, detailPages: 0, complete: false }
-  const policy = await fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(30000) })
-  if (!policy.ok && policy.status !== 404) throw Error(`robots HTTP ${policy.status}`)
-  const robots = policy.status === 404 ? "" : await policy.text()
-  let nextRequest = 0, blocked = false
-  async function load(url) {
-    if (!robotsAllow(robots, url)) throw Error(`robots disallows ${url}`)
-    const file = `${cache}/${createHash("sha256").update(url).digest("hex")}.html`
-    try { return await readFile(file, "utf8") } catch {}
-    if (process.argv.includes("--offline")) throw Error(`Missing offline cache: ${url}`)
-    if (blocked) throw Error("Stopped after rate limit")
-    const wait = Math.max(0, nextRequest - Date.now())
-    nextRequest = Math.max(nextRequest, Date.now()) + 500
-    await new Promise(resolve => setTimeout(resolve, wait))
-    const response = await fetch(url, { signal: AbortSignal.timeout(30000), headers: { "User-Agent": "AAPriceCatalog/1.0" } })
-    if (response.status === 403) blocked = true
-    if (response.status === 429) { blocked = true; await new Promise(resolve => setTimeout(resolve, 30000)) }
-    if (!response.ok || new URL(response.url).origin !== origin) throw Error(`HTTP ${response.status}: ${url}`)
-    const html = new TextDecoder("shift_jis").decode(await response.arrayBuffer())
-    await writeFile(file, html)
-    return html
-  }
-  async function parallel(items, fn) {
-    let cursor = 0
-    await Promise.all([0, 1].map(async () => { while (cursor < items.length && !blocked) { const item = items[cursor++]; try { await fn(item) } catch (error) { report.failures.push({ item, reason: error.message }) } } }))
-  }
+  const { load, parallel, isBlocked } = await catalogRequests(origin, cache, {
+    failures: report.failures, fileName: contentFile("html"), rateLimit: "stop", failureField: "reason",
+    offline: process.argv.includes("--offline"), charset: "shift_jis", headers: { "User-Agent": "AAPriceCatalog/1.0" },
+  })
   const knownRows = JSON.parse(databaseProcess(process.env.AAPRICE_DB_URL, "\\set QUIET 1\n\\pset tuples_only on\n\\pset format unaligned\nselect coalesce(json_agg(json_build_object('barcode',barcode,'name',name)),'[]'::json) from public.products;"))
   const known = new Map(knownRows.map(p => [p.barcode.padStart(14, "0"), p.name]))
   const home = await load(`${origin}/shop/`)
@@ -90,7 +67,7 @@ async function main() {
   }
   const search = (category, page) => `${origin}/shop/goods/search.aspx?search=x&tree=${category}&ps=24&p=${page}`
   for (const category of categories) {
-    if (blocked) break
+    if (isBlocked()) break
     const first = parseCreateList(await load(search(category, 1)))
     if (!Number.isSafeInteger(first.total) || first.total < 0 || first.cards !== Math.min(24, first.total)) throw Error(`Invalid category first page ${category}`)
     const cat = { category, expected: first.total, observed: 0, pages: 0, unique: 0 }, found = new Set()
@@ -121,7 +98,7 @@ async function main() {
     if (report.detailPages % 100 === 0) { console.log(`Create details ${report.detailPages}/${pending.length}: ${products.length} candidates`); await save() }
   })
   report.complete = report.categories.length === categories.length && report.categories.every(c => c.complete) && report.detailPages === pending.length && !report.failures.length
-  report.blocked = blocked
+  report.blocked = isBlocked()
   await save()
   if (!report.complete) process.exitCode = 1
 }

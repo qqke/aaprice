@@ -1,6 +1,9 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { csvCell, databaseProcess } from "./sync-sundrug.mjs"
+import { validGtin } from "../src/lib/gtin.mjs"
+
+export { validGtin }
 
 const origins = {
   sundrug: "https://sundrug-online.com",
@@ -38,12 +41,6 @@ const origins = {
   bourbon: "https://www.bourbon.co.jp",
   sakura: "https://www.sakurasyokuhin.jp",
   kewpie: "https://www.kewpie.co.jp",
-}
-
-export function validGtin(value) {
-  if (typeof value !== "string" || !/^(?:\d{8}|\d{12,14})$/.test(value)) return false
-  const digits = [...value].map(Number), check = digits.pop()
-  return (10 - digits.reverse().reduce((sum, digit, i) => sum + digit * (i % 2 ? 1 : 3), 0) % 10) % 10 === check
 }
 
 export function prepareRows(products) {

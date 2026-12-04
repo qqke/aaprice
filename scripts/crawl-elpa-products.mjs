@@ -1,9 +1,8 @@
-import { mkdir, readFile, writeFile, access } from "node:fs/promises"
-import { createHash } from "node:crypto"
+import { writeFile, access } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { validGtin } from "./import-new-products.mjs"
 import { databaseProcess } from "./sync-sundrug.mjs"
-import { robotsAllow } from "./crawl-drugstores.mjs"
+import { catalogRequests, contentFile } from "./lib/catalog-requests.mjs"
 
 const origin = "https://www.elpadirect.jp"
 const decode = s => s.replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, " ")
@@ -45,28 +44,10 @@ export function verifyElpaDetail(html, row) {
 async function main() {
   const out = process.argv.find(a => a.startsWith("--out="))?.slice(6) || "artifacts/products-round5-2026-10-25"
   try { await access(`${out}/elpa.json`); throw Error("Candidate artifact already exists; use a new --out directory to preserve import evidence") } catch (e) { if (e.code !== "ENOENT") throw e }
-  await mkdir(`${out}/elpa-cache`, { recursive: true })
   const report = { generatedAt: new Date().toISOString(), source: origin, officialAssociation: "https://www.elpa.co.jp/news/detail/elpadirect2024.html", listPages: 0, failures: [], excluded: [], detailSamples: [], complete: false, completenessScope: "Public full-store list enumeration; candidates limited to clearly identified existing ELPA brand. Exclusions do not imply missing pages." }
-  const robotsResponse = await fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(30000) })
-  if (!robotsResponse.ok && robotsResponse.status !== 404) throw Error(`robots HTTP ${robotsResponse.status}`)
-  const robots = robotsResponse.status === 404 ? "" : await robotsResponse.text()
-  let nextRequest = 0, blocked = false
-  async function load(url) {
-    if (new URL(url).origin !== origin || !robotsAllow(robots, url)) throw Error("Unexpected/disallowed URL")
-    const file = `${out}/elpa-cache/${createHash("sha256").update(url).digest("hex")}.html`
-    try { return await readFile(file, "utf8") } catch {}
-    if (blocked) throw Error("Stopped after refusal")
-    const delay = Math.max(0, nextRequest - Date.now()); nextRequest = Math.max(Date.now(), nextRequest) + 500
-    await new Promise(r => setTimeout(r, delay))
-    const response = await fetch(url, { signal: AbortSignal.timeout(30000) })
-    if ([403, 429].includes(response.status)) { blocked = true; if (response.status === 429) await new Promise(r => setTimeout(r, 30000)) }
-    if (!response.ok || new URL(response.url).origin !== origin) throw Error(`HTTP ${response.status}`)
-    const html = await response.text(); await writeFile(file, html); return html
-  }
-  async function parallel(items, fn) {
-    let index = 0
-    await Promise.all([0, 1].map(async () => { while (index < items.length && !blocked) { const item = items[index++]; try { await fn(item) } catch (e) { report.failures.push({ item, reason: e.message }) } } }))
-  }
+  const { load, parallel, isBlocked } = await catalogRequests(origin, `${out}/elpa-cache`, {
+    failures: report.failures, fileName: contentFile("html"), rateLimit: "stop", failureField: "reason",
+  })
   const known = new Set(JSON.parse(databaseProcess(process.env.AAPRICE_DB_URL, "\\set QUIET 1\n\\pset tuples_only on\n\\pset format unaligned\nselect json_agg(barcode) from public.products;")).map(s => s.padStart(14, "0")))
   const urlFor = page => `${origin}/products/?category_id=0&disp_number=100&pageno=${page}`
   const first = parseElpaList(await load(urlFor(1)), urlFor(1)), ids = new Set(), rows = new Map()
@@ -92,7 +73,7 @@ async function main() {
     if (!matches) throw Error(`Detail mismatch for ${row.barcode}`)
   })
   report.uniqueProducts = ids.size; report.validBrandRows = all.length; report.knownSkipped = all.length - pending.length; report.candidates = pending.length
-  report.complete = !blocked && !report.failures.length && ids.size === first.total && report.detailSamples.length === samples.length
+  report.complete = !isBlocked() && !report.failures.length && ids.size === first.total && report.detailSamples.length === samples.length
   await writeFile(`${out}/elpa.json`, JSON.stringify(pending, null, 2))
   await writeFile(`${out}/elpa-report.json`, JSON.stringify(report, null, 2))
   console.log(JSON.stringify({ ...report, excluded: report.excluded.length }, null, 2))

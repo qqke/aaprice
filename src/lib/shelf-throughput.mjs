@@ -1,4 +1,4 @@
-import { catalogGtin } from "./gtin.mjs"
+import { catalogGtin, validGtin } from "./gtin.mjs"
 import { productCode, validShelfPrice } from "./admin-shelf-scan.mjs"
 
 export const shelfPageSize = 50
@@ -106,9 +106,7 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
 }
 
 export function validNewShelfBarcode(code) {
-  const digits = catalogGtin(code)
-  if (!digits || /^0+$/.test(digits)) return false
-  return [...digits].reduce((sum, digit, i) => sum + Number(digit) * (i % 2 ? 1 : 3), 0) % 10 === 0
+  return !/^0+$/.test(code) && validGtin(String(code))
 }
 
 export function shelfReceiptCsv(items) {

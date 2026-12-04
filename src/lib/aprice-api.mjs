@@ -47,12 +47,12 @@ async function request(path, { method = "GET", query, body, token, prefer, signa
   })
   const text = await response.text()
   if (!response.ok) {
-    let message = text || `Supabase request failed with ${response.status}`
-    try {
-      const parsed = JSON.parse(text)
-      message = parsed.message || parsed.error_description || parsed.details || message
-    } catch {}
-    throw new Error(message)
+    const message = text || `Supabase request failed with ${response.status}`
+    let parsed
+    try { parsed = JSON.parse(text) } catch {}
+    const error = new Error(parsed?.message || parsed?.error_description || parsed?.details || message)
+    error.code = parsed?.code
+    throw error
   }
   return text ? JSON.parse(text) : null
 }
@@ -354,13 +354,20 @@ export async function deleteAccount() {
   }
 }
 
-export async function fetchPersonalLogs(userId, { limit = 200, offset = 0 } = {}) {
+async function userPage(table, select, userId, { limit, offset }, defaultLimit, maxLimit = 200) {
   const session = await requireSession()
-  return request("user_price_logs", {
+  return request(table, {
     token: session.access_token,
-    query: { select: "*,products:product_id(*),stores:store_id(*)", user_id: `eq.${userId || session.user.id}`, order: "created_at.desc,id.desc", limit: Math.max(1, Math.min(Math.trunc(Number(limit)) || 200, 200)), offset: Math.max(0, Math.trunc(Number(offset)) || 0) },
+    query: {
+      select, user_id: `eq.${userId || session.user.id}`, order: "created_at.desc,id.desc",
+      limit: Math.max(1, Math.min(Math.trunc(Number(limit)) || defaultLimit, maxLimit)),
+      offset: Math.max(0, Math.trunc(Number(offset)) || 0),
+    },
   })
 }
+
+export const fetchPersonalLogs = (userId, options = {}) =>
+  userPage("user_price_logs", "*,products:product_id(*),stores:store_id(*)", userId, options, 200)
 
 export async function savePersonalLog(entry) {
   const session = await requireSession()
@@ -376,31 +383,15 @@ export async function submitStorePrice(entry) {
   return rpc("submit_store_price", { payload: { ...entry, price_yen: price } }, session.access_token)
 }
 
-export async function fetchFavorites(userId, { limit = 200, offset = 0 } = {}) {
-  const session = await requireSession()
-  return request("favorites", {
-    token: session.access_token,
-    query: { select: "*", user_id: `eq.${userId || session.user.id}`, order: "created_at.desc,id.desc", limit: Math.max(1, Math.min(Math.trunc(Number(limit)) || 200, 200)), offset: Math.max(0, Math.trunc(Number(offset)) || 0) },
-  })
-}
+export const fetchFavorites = (userId, options = {}) => userPage("favorites", "*", userId, options, 200)
 
 export async function fetchFavoritePriceChanges(payload = {}) {
-  const session = await requireSession()
-  const result = await rpc("fetch_favorite_price_changes", { payload }, session.access_token)
-  const summary = Array.isArray(result) ? result[0] : result
-  return { days: Number(summary?.days) || 7, items: Array.isArray(summary?.items) ? summary.items : [] }
+  const summary = firstRow(await userRpc("fetch_favorite_price_changes", { payload }))
+  return { days: Number(summary?.days) || 7, items: rows(summary?.items) }
 }
 
-export async function fetchMyPriceAlerts() {
-  const session = await requireSession()
-  const result = await rpc("fetch_my_price_alerts", {}, session.access_token)
-  return Array.isArray(result) ? result : []
-}
-
-export async function upsertPriceAlert(payload) {
-  const session = await requireSession()
-  return rpc("upsert_price_alert", { payload }, session.access_token)
-}
+export const fetchMyPriceAlerts = async () => rows(await userRpc("fetch_my_price_alerts"))
+export const upsertPriceAlert = (payload) => userRpc("upsert_price_alert", { payload })
 
 export async function toggleFavorite(entityType, entityId) {
   const session = await requireSession()
@@ -416,54 +407,16 @@ export async function toggleFavorite(entityType, entityId) {
   return { action: "added" }
 }
 
-export async function fetchCreditSummary() {
-  const session = await requireSession()
-  const result = await rpc("fetch_credit_summary", {}, session.access_token)
-  return Array.isArray(result) ? result[0] || {} : result || {}
-}
+export const fetchCreditSummary = async () => report(await userRpc("fetch_credit_summary"))
+export const fetchCreditLedger = (limit, offset) => userPage("credit_ledger", "*", null, { limit, offset }, 30, 100)
+export const recordProductSearch = (value) => userRpc("record_product_search", { payload: { query: String(value || "") } })
+export const claimRandomPriceTask = async () => firstRow(await userRpc("claim_random_price_task")) || null
+export const fetchActivePriceTask = () => optionalRpc("get_active_price_task", {}, result => firstRow(result) || null)
+export const skipPriceTask = (id) => userRpc("skip_price_task", { payload: { id } })
 
-export async function fetchCreditLedger(limit = 30, offset = 0) {
-  const session = await requireSession()
-  return request("credit_ledger", {
-    token: session.access_token,
-    query: { select: "*", user_id: `eq.${session.user.id}`, order: "created_at.desc,id.desc", limit: Math.max(1, Math.min(Math.trunc(Number(limit)) || 30, 100)), offset: Math.max(0, Math.trunc(Number(offset)) || 0) },
-  })
-}
-
-export async function recordProductSearch(value) {
-  const session = await requireSession()
-  return rpc("record_product_search", { payload: { query: String(value || "") } }, session.access_token)
-}
-
-export async function claimRandomPriceTask() {
-  const session = await requireSession()
-  const result = await rpc("claim_random_price_task", {}, session.access_token)
-  return Array.isArray(result) ? result[0] || null : result || null
-}
-
-export async function fetchActivePriceTask() {
-  const session = await requireSession()
+export async function fetchMyProductSubmissions(userId, limit, offset) {
   try {
-    const result = await rpc("get_active_price_task", {}, session.access_token)
-    return Array.isArray(result) ? result[0] || null : result || null
-  } catch (error) {
-    if (/get_active_price_task|PGRST202|schema cache/i.test(String(error?.message || error))) return null
-    throw error
-  }
-}
-
-export async function skipPriceTask(id) {
-  const session = await requireSession()
-  return rpc("skip_price_task", { payload: { id } }, session.access_token)
-}
-
-export async function fetchMyProductSubmissions(userId, limit = 30, offset = 0) {
-  const session = await requireSession()
-  try {
-    return await request("product_submissions", {
-      token: session.access_token,
-      query: { select: "*", user_id: `eq.${userId || session.user.id}`, order: "created_at.desc,id.desc", limit: Math.max(1, Math.min(Math.trunc(Number(limit)) || 30, 200)), offset: Math.max(0, Math.trunc(Number(offset)) || 0) },
-    })
+    return await userPage("product_submissions", "*", userId, { limit, offset }, 30)
   } catch (error) {
     if (isMissingRelationError(error)) return []
     throw error
@@ -561,41 +514,37 @@ export async function fetchProductSubmissions(limit = 50) {
   }
 }
 
-export async function fetchRecentPrices(limit = 50) {
-  const session = await requireSession()
-  return rpc("admin_recent_prices", { payload: { limit } }, session.access_token)
+const userRpc = async (name, body = {}) => rpc(name, body, (await requireSession()).access_token)
+const firstRow = (result) => Array.isArray(result) ? result[0] : result
+const rows = (result) => Array.isArray(result) ? result : []
+
+async function optionalRpc(name, body, normalize) {
+  try {
+    return normalize(await userRpc(name, body))
+  } catch (error) {
+    if (error.code === "PGRST202" || /schema cache/i.test(error.message)) return normalize(null)
+    throw error
+  }
 }
+
+const report = (result) => firstRow(result) || {}
+
+export const fetchRecentPrices = (limit = 50) => userRpc("admin_recent_prices", { payload: { limit } })
 
 export async function adminFetchProfiles(limit = 100) {
   const session = await requireSession()
   return request("profiles", { token: session.access_token, query: { select: "id,email,full_name,role,created_at", order: "created_at.desc", limit } })
 }
 
-export async function adminReviewPriceSubmission(id, action, note = "") {
-  const session = await requireSession()
-  return rpc("admin_review_price_submission", { payload: { id, action, review_note: note } }, session.access_token)
-}
-
-export async function adminReviewProductSubmission(id, action, note = "") {
-  const session = await requireSession()
-  return rpc("admin_review_product_submission", { payload: { id, action, review_note: note } }, session.access_token)
-}
-
-export async function adminUpsertProduct(payload) {
-  const session = await requireSession()
-  return rpc(payload.needs_details ? "admin_complete_scanned_product" : "admin_upsert_product", { payload }, session.access_token)
-}
-
-export async function adminUpsertStore(payload) {
-  const session = await requireSession()
-  return rpc("admin_upsert_store", { payload }, session.access_token)
-}
-
-export async function adminUpsertPrice(payload) {
-  const session = await requireSession()
-  const name = payload.barcode && !payload.product_id ? "admin_save_unlisted_shelf_price" : "admin_upsert_price"
-  return rpc(name, { payload }, session.access_token)
-}
+export const adminReviewPriceSubmission = (id, action, note = "") =>
+  userRpc("admin_review_price_submission", { payload: { id, action, review_note: note } })
+export const adminReviewProductSubmission = (id, action, note = "") =>
+  userRpc("admin_review_product_submission", { payload: { id, action, review_note: note } })
+export const adminUpsertProduct = (payload) =>
+  userRpc(payload.needs_details ? "admin_complete_scanned_product" : "admin_upsert_product", { payload })
+export const adminUpsertStore = (payload) => userRpc("admin_upsert_store", { payload })
+export const adminUpsertPrice = (payload) =>
+  userRpc(payload.barcode && !payload.product_id ? "admin_save_unlisted_shelf_price" : "admin_upsert_price", { payload })
 
 export async function findAdminPriceSnapshot({ product_id, store_id, is_member_price, collected_at }) {
   const session = await requireSession()
@@ -607,130 +556,24 @@ export async function findAdminPriceSnapshot({ product_id, store_id, is_member_p
   return rows?.[0] || null
 }
 
-export async function adminDeleteProduct(targetId) {
-  const session = await requireSession()
-  return rpc("admin_delete_product", { target_id: targetId }, session.access_token)
-}
+export const adminDeleteProduct = (targetId) => userRpc("admin_delete_product", { target_id: targetId })
+export const adminDeleteStore = (targetId) => userRpc("admin_delete_store", { target_id: targetId })
+export const adminDeletePrice = (targetId) => userRpc("admin_delete_price", { target_id: targetId })
+export const adminAdjustCredits = (payload) => userRpc("admin_adjust_credits", { payload })
+export const adminUpdateAppSetting = (payload) => userRpc("admin_update_app_setting", { payload })
+export const adminUpsertCommercialOffer = (payload) => userRpc("admin_upsert_commercial_offer", { payload })
+export const adminBulkUpsertCommercialOffers = (payload) => userRpc("admin_bulk_upsert_commercial_offers", { payload })
+export const adminUpsertAffiliateReport = (payload) => userRpc("admin_upsert_affiliate_report", { payload })
 
-export async function adminDeleteStore(targetId) {
-  const session = await requireSession()
-  return rpc("admin_delete_store", { target_id: targetId }, session.access_token)
-}
-
-export async function adminDeletePrice(targetId) {
-  const session = await requireSession()
-  return rpc("admin_delete_price", { target_id: targetId }, session.access_token)
-}
-
-export async function adminAdjustCredits(payload) {
-  const session = await requireSession()
-  return rpc("admin_adjust_credits", { payload }, session.access_token)
-}
-
-export async function adminUpdateAppSetting(payload) {
-  const session = await requireSession()
-  return rpc("admin_update_app_setting", { payload }, session.access_token)
-}
-
-export async function adminFetchTelemetrySummary(payload = {}) {
-  const session = await requireSession()
-  const result = await rpc("admin_fetch_telemetry_summary", { payload }, session.access_token)
-  return Array.isArray(result) ? result[0] || {} : result || {}
-}
-
-export async function adminFetchTelemetryRecent(payload = {}) {
-  const session = await requireSession()
-  const result = await rpc("admin_fetch_telemetry_recent", { payload }, session.access_token)
-  const rows = Array.isArray(result) ? result[0] : result
-  return Array.isArray(rows?.items) ? rows.items : []
-}
-
-export async function adminFetchPriceHealth(payload = {}) {
-  const session = await requireSession()
-  try {
-    const result = await rpc("admin_fetch_price_health", { payload }, session.access_token)
-    return Array.isArray(result) ? result[0] || {} : result || {}
-  } catch (error) {
-    if (/admin_fetch_price_health|PGRST202|schema cache/i.test(String(error?.message || error))) return {}
-    throw error
-  }
-}
-
-export async function adminFetchPriceAlertSummary(payload = {}) {
-  const session = await requireSession()
-  try {
-    const result = await rpc("admin_fetch_price_alert_summary", { payload }, session.access_token)
-    return Array.isArray(result) ? result[0] || {} : result || {}
-  } catch (error) {
-    if (/admin_fetch_price_alert_summary|PGRST202|schema cache/i.test(String(error?.message || error))) return {}
-    throw error
-  }
-}
-
-export async function adminFetchMembershipReadiness(payload = {}) {
-  const session = await requireSession()
-  try {
-    const result = await rpc("admin_fetch_membership_readiness", { payload }, session.access_token)
-    return Array.isArray(result) ? result[0] || {} : result || {}
-  } catch (error) {
-    if (/admin_fetch_membership_readiness|PGRST202|schema cache/i.test(String(error?.message || error))) return {}
-    throw error
-  }
-}
-
-export async function adminFetchCommercialOffers(payload = {}) {
-  const session = await requireSession()
-  const result = await rpc("admin_fetch_commercial_offers", { payload }, session.access_token)
-  return Array.isArray(result) ? result : []
-}
-
-export async function adminFetchCommercialCandidates(payload = {}) {
-  const session = await requireSession()
-  try {
-    const result = await rpc("admin_fetch_commercial_candidates", { payload }, session.access_token)
-    return Array.isArray(result) ? result : []
-  } catch (error) {
-    if (/admin_fetch_commercial_candidates|PGRST202|schema cache/i.test(String(error?.message || error))) return []
-    throw error
-  }
-}
-
-export async function adminFetchCommercialValidation(payload = {}) {
-  const session = await requireSession()
-  try {
-    const result = await rpc("admin_fetch_commercial_validation", { payload }, session.access_token)
-    return Array.isArray(result) ? result[0] || {} : result || {}
-  } catch (error) {
-    if (/admin_fetch_commercial_validation|PGRST202|schema cache/i.test(String(error?.message || error))) return {}
-    throw error
-  }
-}
-
-export async function adminUpsertCommercialOffer(payload) {
-  const session = await requireSession()
-  return rpc("admin_upsert_commercial_offer", { payload }, session.access_token)
-}
-
-export async function adminBulkUpsertCommercialOffers(payload) {
-  const session = await requireSession()
-  return rpc("admin_bulk_upsert_commercial_offers", { payload }, session.access_token)
-}
-
-export async function adminFetchAffiliateReports(payload = {}) {
-  const session = await requireSession()
-  try {
-    const result = await rpc("admin_fetch_affiliate_reports", { payload }, session.access_token)
-    return Array.isArray(result) ? result[0] || {} : result || {}
-  } catch (error) {
-    if (/admin_fetch_affiliate_reports|PGRST202|schema cache/i.test(String(error?.message || error))) return {}
-    throw error
-  }
-}
-
-export async function adminUpsertAffiliateReport(payload) {
-  const session = await requireSession()
-  return rpc("admin_upsert_affiliate_report", { payload }, session.access_token)
-}
+export const adminFetchTelemetrySummary = async (payload = {}) => report(await userRpc("admin_fetch_telemetry_summary", { payload }))
+export const adminFetchTelemetryRecent = async (payload = {}) => rows(firstRow(await userRpc("admin_fetch_telemetry_recent", { payload }))?.items)
+export const adminFetchCommercialOffers = async (payload = {}) => rows(await userRpc("admin_fetch_commercial_offers", { payload }))
+export const adminFetchPriceHealth = (payload = {}) => optionalRpc("admin_fetch_price_health", { payload }, report)
+export const adminFetchPriceAlertSummary = (payload = {}) => optionalRpc("admin_fetch_price_alert_summary", { payload }, report)
+export const adminFetchMembershipReadiness = (payload = {}) => optionalRpc("admin_fetch_membership_readiness", { payload }, report)
+export const adminFetchCommercialCandidates = (payload = {}) => optionalRpc("admin_fetch_commercial_candidates", { payload }, rows)
+export const adminFetchCommercialValidation = (payload = {}) => optionalRpc("admin_fetch_commercial_validation", { payload }, report)
+export const adminFetchAffiliateReports = (payload = {}) => optionalRpc("admin_fetch_affiliate_reports", { payload }, report)
 
 const RECENT_VIEWS_KEY = "aprice:recent-views"
 

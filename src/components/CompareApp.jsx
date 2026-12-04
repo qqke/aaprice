@@ -2,6 +2,7 @@ import { readLocation, requestLocation } from "@/lib/location.mjs"
 import { barcodeForms } from "@/lib/gtin.mjs"
 import CommercialPurchaseButton from "@/components/CommercialPurchaseButton"
 import ProductImage from "@/components/ProductImage"
+import Turnstile from "@/components/Turnstile"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import {
   Camera,
@@ -61,8 +62,6 @@ import {
   subscribeAuthState,
   submitProductSubmission,
   supabaseConfigured,
-  turnstileEnabled,
-  turnstileSiteKey,
 } from "@/lib/aprice-api.mjs"
 import {
   cleanJanCode,
@@ -582,8 +581,6 @@ function ScannerDialog({ open, onOpenChange, onFound, session, isAdmin = false }
 }
 
 function LoginDialog({ open, onOpenChange, onSignedIn, priceIntent = false }) {
-  const turnstileRef = useRef(null)
-  const widgetIdRef = useRef(null)
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
@@ -595,39 +592,6 @@ function LoginDialog({ open, onOpenChange, onSignedIn, priceIntent = false }) {
   useEffect(() => {
     setReturnPath(`${window.location.pathname}${window.location.search}`)
   }, [])
-
-  useEffect(() => {
-    if (!open || !turnstileEnabled) return undefined
-    let active = true
-    const render = () => {
-      if (!active || !turnstileRef.current || !window.turnstile || widgetIdRef.current !== null) return
-      widgetIdRef.current = window.turnstile.render(turnstileRef.current, {
-        sitekey: turnstileSiteKey,
-        callback: (token) => setCaptchaToken(String(token || "")),
-        "expired-callback": () => setCaptchaToken(""),
-        "error-callback": () => setCaptchaToken(""),
-      })
-    }
-    if (window.turnstile) render()
-    else {
-      let script = document.querySelector("script[data-aprice-turnstile]")
-      if (!script) {
-        script = document.createElement("script")
-        script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
-        script.async = true
-        script.defer = true
-        script.dataset.apriceTurnstile = "true"
-        document.head.append(script)
-      }
-      script.addEventListener("load", render, { once: true })
-    }
-    return () => {
-      active = false
-      if (widgetIdRef.current !== null) window.turnstile?.remove(widgetIdRef.current)
-      widgetIdRef.current = null
-      setCaptchaToken("")
-    }
-  }, [open])
 
   const submit = async (event) => {
     event.preventDefault()
@@ -655,7 +619,7 @@ function LoginDialog({ open, onOpenChange, onSignedIn, priceIntent = false }) {
         <form className="mt-2 space-y-3" onSubmit={submit}>
           <label className="block"><span className="mb-2 block text-sm font-medium">邮箱</span><Input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required /></label>
           <label className="block"><span className="mb-2 block text-sm font-medium">密码</span><span className="relative block"><Input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required className="pr-12" /><Button type="button" variant="ghost" size="icon-sm" onClick={() => setShowPassword((value) => !value)} className="absolute right-0 top-1/2 -translate-y-1/2" aria-label={showPassword ? "隐藏密码" : "显示密码"}>{showPassword ? <EyeOff /> : <Eye />}</Button></span></label>
-          {turnstileEnabled && <div ref={turnstileRef} className="min-h-[65px]" aria-label="人机验证" />}
+          {open && <Turnstile onToken={setCaptchaToken} />}
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
           <Button type="submit" className="w-full" disabled={loading}>
             {loading ? <LoaderCircle className="animate-spin" /> : <LogIn />}{loading ? "正在登录" : priceIntent ? "登录并继续查价" : "登录"}

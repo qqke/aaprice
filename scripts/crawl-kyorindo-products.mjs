@@ -1,10 +1,8 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { createHash } from "node:crypto"
-import { gunzipSync } from "node:zlib"
+import { writeFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { validGtin } from "./import-new-products.mjs"
 import { databaseProcess } from "./sync-sundrug.mjs"
-import { robotsAllow } from "./crawl-drugstores.mjs"
+import { catalogRequests, contentFile } from "./lib/catalog-requests.mjs"
 
 const origin = "https://www.kyorindo-onlineshop.jp"
 const decode = s => s.replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, " ")
@@ -47,34 +45,10 @@ export function parseKyorindoProduct(html, sourceUrl) {
 async function main() {
   const out = process.argv.find(a => a.startsWith("--out="))?.slice(6) || "artifacts/products-round5-2026-10-25"
   const cache = `${out}/kyorindo-cache`
-  await mkdir(cache, { recursive: true })
   const report = { generatedAt: new Date().toISOString(), source: origin, listPages: 0, detailPages: 0, failures: [], excluded: [], complete: false, completenessScope: "All current catalog pages enumerated and every database-unknown URL inspected; excluded non-global codes, bundles and insufficient evidence remain excluded." }
-  const robotsResponse = await fetch(`${origin}/robots.txt`, { signal: AbortSignal.timeout(30000) })
-  if (!robotsResponse.ok && robotsResponse.status !== 404) throw Error(`robots HTTP ${robotsResponse.status}`)
-  const robots = robotsResponse.status === 404 ? "" : await robotsResponse.text()
-  let nextRequest = 0, blocked = false
-  async function load(url) {
-    if (new URL(url).origin !== origin || !robotsAllow(robots, url)) throw Error("Unexpected or disallowed source URL")
-    const file = `${cache}/${createHash("sha256").update(url).digest("hex")}.txt`
-    try { return await readFile(file, "utf8") } catch {}
-    if (blocked) throw Error("Stopped after source refusal")
-    const delay = Math.max(0, nextRequest - Date.now()); nextRequest = Math.max(nextRequest, Date.now()) + 500
-    await new Promise(r => setTimeout(r, delay))
-    const response = await fetch(url, { signal: AbortSignal.timeout(30000) })
-    if ([403, 429].includes(response.status)) {
-      blocked = true
-      if (response.status === 429) await new Promise(r => setTimeout(r, 30000))
-    }
-    if (!response.ok || new URL(response.url).origin !== origin) throw Error(`HTTP ${response.status}`)
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    const text = url.endsWith(".gz") ? gunzipSync(bytes).toString() : new TextDecoder().decode(bytes)
-    await writeFile(file, text)
-    return text
-  }
-  async function parallel(items, fn) {
-    let next = 0
-    await Promise.all([0, 1].map(async () => { while (next < items.length && !blocked) { const item = items[next++]; try { await fn(item) } catch (e) { report.failures.push({ item, reason: e.message }) } } }))
-  }
+  const { load, parallel, isBlocked } = await catalogRequests(origin, cache, {
+    failures: report.failures, fileName: contentFile("txt"), rateLimit: "stop", failureField: "reason",
+  })
   const known = new Map(JSON.parse(databaseProcess(process.env.AAPRICE_DB_URL, "\\set QUIET 1\n\\pset tuples_only on\n\\pset format unaligned\nselect json_agg(json_build_object('barcode',barcode,'name',name)) from public.products;")).map(p => [p.barcode.padStart(14, "0"), p.name]))
   const maps = locations(await load(`${origin}/Sitemap_index.xml`)), sitemap = new Set(), current = new Set(), rows = new Map()
   await parallel(maps, async url => { for (const loc of locations(await load(url))) if (productUrl(loc)) sitemap.add(loc) })
@@ -114,7 +88,7 @@ async function main() {
     if (!row) throw Error(`Known product validation failed ${url}`)
     report.knownSamples.push({ barcode: row.barcode, sourceName: row.name, existingName: known.get(row.barcode.padStart(14, "0")) })
   })
-  report.complete = !blocked && !report.failures.length && report.currentListComplete && report.detailPages === pending.length
+  report.complete = !isBlocked() && !report.failures.length && report.currentListComplete && report.detailPages === pending.length
   await save()
   console.log(JSON.stringify({ ...report, excluded: report.excluded.length, knownSamples: report.knownSamples.length }, null, 2))
   if (!report.complete) process.exitCode = 1

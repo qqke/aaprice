@@ -1,4 +1,4 @@
-import { catalogGtin } from "../src/lib/gtin.mjs"
+import { catalogGtin, validGtin } from "../src/lib/gtin.mjs"
 import { createHash } from "node:crypto"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
@@ -32,10 +32,7 @@ const links = (html, base) => [...new Set([...html.matchAll(/href=["']([^"']+)["
 }))]
 
 export function validJan(value) {
-  if (!/^(?:\d{8}|\d{13})$/.test(value)) return false
-  const digits = [...value].map(Number)
-  const check = digits.pop()
-  return (10 - digits.reverse().reduce((sum, n, i) => sum + n * (i % 2 ? 1 : 3), 0) % 10) % 10 === check
+  return /^(?:\d{8}|\d{13})$/.test(value) && validGtin(String(value))
 }
 
 export function robotsAllow(robots, url) {

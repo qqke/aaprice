@@ -28,6 +28,22 @@ try {
   })
   const errors = []
   page.on("pageerror", error => errors.push(error.message))
+  const verifyTurnstile = process.env.VERIFY_TURNSTILE === "1"
+  if (verifyTurnstile) {
+    await page.route("https://challenges.cloudflare.com/turnstile/**", route => route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        window.turnstile = {
+          render(element, options) {
+            element.dataset.verified = "true";
+            options.callback("fixture-token");
+            return "fixture-widget";
+          },
+          remove(widget) { window.removedWidget = widget; }
+        };
+      `,
+    }))
+  }
   await page.addInitScript(() => {
     if (navigator.mediaDevices) Object.defineProperty(navigator.mediaDevices, "getUserMedia", { configurable: true, value: async () => { throw new DOMException("Isolated camera", "NotAllowedError") } })
   })
@@ -236,6 +252,12 @@ try {
   let signupRedirect, resetRedirect, autoConfirm = false
   await page.route("**/auth/v1/**", route => {
     const url = new URL(route.request().url())
+    if (verifyTurnstile && ["/signup", "/recover", "/token"].some(path => url.pathname.endsWith(path))) {
+      assert.equal(route.request().postDataJSON().gotrue_meta_security.captcha_token, "fixture-token")
+      if (url.searchParams.get("grant_type") === "password") {
+        return route.fulfill({ status: 400, json: { message: "Invalid login credentials" } })
+      }
+    }
     if (url.pathname.endsWith("/signup")) {
       signupRedirect = url.searchParams.get("redirect_to")
       if (autoConfirm) {
@@ -247,8 +269,20 @@ try {
     if (url.pathname.endsWith("/recover")) resetRedirect = url.searchParams.get("redirect_to")
     return route.fulfill({ json: {} })
   })
+  if (verifyTurnstile) {
+    await page.getByRole("button", { name: "登录", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    await dialog.locator('[data-verified="true"]').waitFor()
+    await dialog.getByLabel("邮箱", { exact: true }).fill("review@example.com")
+    await dialog.getByLabel("密码", { exact: true }).fill("isolated-test-password")
+    await dialog.getByRole("button", { name: "登录", exact: true }).click()
+    await dialog.getByRole("alert").waitFor()
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click()
+    await page.waitForFunction(() => window.removedWidget === "fixture-widget")
+  }
   const returnTo = "/product/?id=needle"
   await page.goto(origin + "/login/?mode=register&redirect=" + encodeURIComponent(returnTo))
+  if (verifyTurnstile) await page.locator('[data-verified="true"]').waitFor()
   await page.getByLabel("邮箱", { exact: true }).fill("review@example.com")
   await page.getByLabel("密码", { exact: true }).fill("isolated-test-password")
   await page.getByLabel("确认密码", { exact: true }).fill("isolated-test-password")
@@ -256,6 +290,7 @@ try {
   await page.getByText("注册邮件已发送，请确认邮箱后继续。", { exact: true }).waitFor()
   assert.equal(new URL(signupRedirect).searchParams.get("redirect"), returnTo)
   await page.goto(origin + "/login/?mode=resetRequest&redirect=" + encodeURIComponent(returnTo))
+  if (verifyTurnstile) await page.locator('[data-verified="true"]').waitFor()
   await page.getByLabel("邮箱", { exact: true }).fill("review@example.com")
   await page.getByRole("button", { name: "发送重置邮件", exact: true }).click()
   await page.getByText("密码重置邮件已发送。", { exact: true }).waitFor()
@@ -265,6 +300,7 @@ try {
   await page.getByRole("alert").filter({ hasText: "验证链接无效或已过期" }).waitFor()
   autoConfirm = true
   await page.goto(origin + "/login/?mode=register&redirect=" + encodeURIComponent(returnTo))
+  if (verifyTurnstile) await page.locator('[data-verified="true"]').waitFor()
   await page.getByLabel("邮箱", { exact: true }).fill("review@example.com")
   await page.getByLabel("密码", { exact: true }).fill("isolated-test-password")
   await page.getByLabel("确认密码", { exact: true }).fill("isolated-test-password")

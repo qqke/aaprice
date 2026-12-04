@@ -172,22 +172,6 @@
   outline-offset: 3px;
 }
 
-.commerce-hero {
-  position: relative;
-  isolation: isolate;
-  overflow: clip;
-}
-
-.commerce-hero::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 0 -8% -12%;
-  pointer-events: none;
-  background: radial-gradient(ellipse at 22% 34%, color-mix(in oklab, var(--primary) 9%, transparent), transparent 56%);
-  opacity: 0.75;
-}
-
 @keyframes app-rise {
   from {
     opacity: 0;

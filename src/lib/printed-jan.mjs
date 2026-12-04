@@ -1,3 +1,5 @@
+import { validGtin } from "./gtin.mjs"
+
 // JAN-13 uses the EAN-13 left-digit patterns. The leading digit selects the
 // parity of the next six digits, and the right half uses inverted L patterns.
 const left = ["0001101","0011001","0010011","0111101","0100011","0110001","0101111","0111011","0110111","0001011"]
@@ -21,7 +23,7 @@ export function printedJanCandidates(reads) {
   for (const a of values) for (const b of values) {
     if (a.slice(3,10) === b.slice(3,10)) candidates.add(a.slice(0,6) + b.slice(6))
   }
-  return [...candidates].filter(code => Array.from(code).reduce((sum, d, i) => sum + Number(d) * (i % 2 ? 3 : 1), 0) % 10 === 0)
+  return [...candidates].filter(validGtin)
 }
 
 function correlation(bits, scan, offset, length) {

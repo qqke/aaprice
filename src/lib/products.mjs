@@ -166,8 +166,6 @@ export const products = [
   },
 ]
 
-export const segments = ["全部", "止痛退热", "眼部护理", "防晒", "保湿"]
-
 export const cleanJanCode = (value = "") => String(value).replace(/\D/g, "")
 
 export function getImageSrcSet(value) {
