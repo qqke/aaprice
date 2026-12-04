@@ -2,7 +2,9 @@
 
 ## Release rule
 
-完成改动后必须提交并推送到远程仓库；推送后检查对应 GitHub Actions 部署工作流，确认成功或明确报告失败原因。
+1. 完成改动并验证后，先在用户当前使用的本地工作区暂存本次改动并执行 `git commit`。用 `git status --short` 和 `git log -1` 确认本次改动已提交，保留用户的其他改动。
+2. 将这个本地提交推送到对应的 GitHub 分支，核对远端提交 SHA 与本地一致，再检查该提交触发的 GitHub Actions 部署。部署结束后报告结果，失败时说明原因。
+3. 如果当前工作区无法提交，或本地提交无法推送，停止发布并说明具体阻塞。其他工作区的提交或直接在 GitHub 创建的提交不可代替当前工作区的本地提交。
 
 When starting the dev server, use background mode:
 
