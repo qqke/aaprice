@@ -1,5 +1,5 @@
 import { printedJanCandidates, matchesPrintedBars } from "./printed-jan.mjs"
-import { readAdjacentShelfPrice } from "./shelf-stacked-price.mjs"
+import { readAdjacentShelfPrice, readPriceAboveBarcode } from "./shelf-stacked-price.mjs"
 import { recognizeShelfPrice } from "./admin-shelf-ocr.mjs"
 import { makeShelfPriceImage } from "./admin-shelf-scan.mjs"
 import { logDiagnostic } from "./logger.mjs"
@@ -154,6 +154,9 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
       onProgress(index + 1, boxes.length)
       const barcode = { x: box.left / source.width, y: (box.top + box.bottom) / (2 * source.height), width: (box.right - box.left) / source.width }
       const next = boxes.filter(b => b.left >= box.right && Math.max(b.top, box.top) < Math.min(b.bottom, box.bottom)).map(b => b.left / source.width)
+      const center = (box.left + box.right) / 2
+      const leftLimit = Math.max(0, ...boxes.filter(b => b.right <= box.left).map(b => ((b.left + b.right) / 2 + center) / (2 * source.width)))
+      const rightBoundary = Math.min(1, ...boxes.filter(b => b.left >= box.right).map(b => ((b.left + b.right) / 2 + center) / (2 * source.width)))
       let code = "", price = ""
       try { code = await readPhotoCode(source, box, read, photoWorker) }
       catch (error) {
@@ -162,8 +165,9 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
       }
       try {
         const worker = await photoWorker()
+        price = await readPriceAboveBarcode(worker, source, barcode, leftLimit, rightBoundary)
         const rightLimit = Math.min(1, ...next)
-        price = await readAdjacentShelfPrice(worker, frame, barcode, rightLimit)
+        if (!price) price = await readAdjacentShelfPrice(worker, frame, barcode, rightLimit)
         if (!price && frame.width < source.width) price = await readAdjacentShelfPrice(worker, source, barcode, rightLimit)
       } catch (error) {
         ocrFailed = true

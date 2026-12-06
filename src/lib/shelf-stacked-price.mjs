@@ -83,6 +83,59 @@ export function adjacentGrossFromText(text) {
   return printedGross(String(net), String(gross))
 }
 
+export function pricePairAboveBarcode(baseText, grossText) {
+  const bases = [...new Set(numericTokens(baseText).filter(value => value >= 100))]
+  const grosses = [...new Set(numericTokens(grossText).filter(value => value >= 100))]
+  const matches = new Set(findMatchingGrossAmounts(bases, grosses))
+  return matches.size === 1 ? String([...matches][0]) : ""
+}
+
+// In multi-label photos the printed JAN is at the bottom, below BOTH prices.
+// Bound the crop by its own barcode and neighbouring labels before reading.
+export async function readPriceAboveBarcode(worker, source, barcode, leftLimit = 0, rightLimit = 1) {
+  if (!barcode?.width || !source?.width || !source?.height) return ""
+  const span = barcode.width * source.width
+  const center = (barcode.x + barcode.width / 2) * source.width
+  const left = Math.max(leftLimit * source.width, center - 1.55 * span)
+  const right = Math.min(rightLimit * source.width, center + .8 * span)
+  const top = Math.max(0, barcode.y * source.height - 1.85 * span)
+  const bottom = Math.min(source.height, barcode.y * source.height - .13 * span)
+  if (span < 45 || right - left < span * .75 || bottom - top < 60) return ""
+  const region = crop(source, left, top, right - left, bottom - top, Math.min(2, 750 / (right - left)))
+  if (!region) return ""
+  try {
+    const { out } = region
+    const whole = await worker.recognize(out, { tessedit_pageseg_mode: "11" })
+    const values = [...new Set(numericTokens(whole.data.text).filter(value => value >= 100))]
+    if (values.length === 2) {
+      const [net, gross] = values.sort((a, b) => a - b)
+      const price = printedGross(String(net), String(gross))
+      if (price) return price
+    }
+    const upper = crop(out, 0, out.height * .24, out.width, out.height * .49, 1.5)
+    const lower = crop(out, 0, out.height * .7, out.width, out.height * .3, 1.5)
+    try {
+      if (!upper || !lower) return ""
+      const base = await worker.recognize(upper.out, { tessedit_pageseg_mode: "11" })
+      const gross = await worker.recognize(lower.out, { tessedit_pageseg_mode: "11" })
+      const paired = pricePairAboveBarcode(base.data.text, gross.data.text + "\n" + whole.data.text)
+      if (paired) return paired
+      for (const line of findShelfAmountLines(upper.out).slice(0, 3)) {
+        const digits = makeAmountLineImage(upper.out, line)
+        try {
+          const read = await worker.recognize(digits, { tessedit_pageseg_mode: "7" })
+          const result = pricePairAboveBarcode(read.data.text, gross.data.text + "\n" + whole.data.text)
+          if (result) return result
+        } finally { digits.width = digits.height = 0 }
+      }
+      return ""
+    } finally {
+      if (upper) upper.out.width = upper.out.height = 0
+      if (lower) lower.out.width = lower.out.height = 0
+    }
+  } finally { region.out.width = region.out.height = 0 }
+}
+
 export async function readSideBySideShelfPrice(worker, source, barcode) {
   if (!barcode?.width || !source?.width || !source?.height) return ""
   const span = barcode.width * source.width
