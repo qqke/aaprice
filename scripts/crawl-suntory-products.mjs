@@ -1,3 +1,5 @@
+import { uniqueProducts } from './lib/manufacturer-products.mjs'
+export { uniqueProducts }
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
@@ -32,16 +34,7 @@ export function parseProduct(html, sourceUrl) {
   if (schemaJan !== barcode || plain(p.name || '') !== name || canonicalUrl(p.url || '/') !== sourceUrl || new URL(p.image || origin).pathname !== new URL(image[1]).pathname) return fail('Main fields disagree with structured product identity')
   return { barcode, name, brand: typeof p.brand?.name === 'string' ? plain(p.brand.name) : '', pack, category: '', description: '', imageUrl: image[1].replace(/&amp;/g, '&'), sourceUrl, catalogSource: 'suntory' }
 }
-export function uniqueProducts(products) {
-  const rows = new Map(), excluded = [], conflicts = new Set()
-  for (const row of products) {
-    const key = row.barcode.padStart(14, '0'), previous = rows.get(key)
-    if (conflicts.has(key)) excluded.push({ ...row, reason: 'Conflicting JAN identity' })
-    else if (previous && (previous.name !== row.name || previous.pack !== row.pack)) { rows.delete(key); conflicts.add(key); excluded.push({ ...previous, reason: 'Conflicting JAN identity' }, { ...row, reason: 'Conflicting JAN identity' }) }
-    else rows.set(key, row)
-  }
-  return { rows: [...rows.values()], excluded }
-}
+
 async function main() {
   await mkdir(out, { recursive: true })
   const report = { generatedAt: new Date().toISOString(), complete: false, requests: [], databaseWrites: false, delayMs: 2500, scope: 'Current same-site homepage brand/category links plus five public nutrition tables. External health shops and historical discontinued indexes excluded; no claim about unlinked products.' }

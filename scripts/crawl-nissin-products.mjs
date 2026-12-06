@@ -1,3 +1,5 @@
+import { uniqueProducts } from './lib/manufacturer-products.mjs'
+export { uniqueProducts }
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
@@ -36,16 +38,7 @@ export function parseProduct(html, api, sourceUrl, source) {
   if (!image || image !== api.image_url || new URL(image).origin !== 'https://cdn.nissin.com' || new URL(image).searchParams.get('id') !== id) return fail('Missing or mismatched official same-page main image')
   return { barcode, name, brand: typeof api.brand_label === 'string' ? plain(api.brand_label) : '', manufacturer: typeof api.company_label === 'string' ? plain(api.company_label) : '', manufacturerSlug: api.company_slug || '', pack, category: api.category_label || '', description: '', imageUrl: image, sourceUrl, catalogSource: source }
 }
-export function uniqueProducts(products) {
-  const rows = new Map(), excluded = [], conflicts = new Set()
-  for (const row of products) {
-    const key = row.barcode.padStart(14, '0'), previous = rows.get(key)
-    if (conflicts.has(key)) excluded.push({ ...row, reason: 'Conflicting JAN identity' })
-    else if (previous && (previous.name !== row.name || previous.pack !== row.pack)) { conflicts.add(key); rows.delete(key); excluded.push({ ...previous, reason: 'Conflicting JAN identity' }, { ...row, reason: 'Conflicting JAN identity' }) }
-    else rows.set(key, row)
-  }
-  return { rows: [...rows.values()], excluded }
-}
+
 async function main() {
   await mkdir(out, { recursive: true })
   const report = { generatedAt: new Date().toISOString(), complete: false, requests: [], delayMsPerOrigin: 2500, databaseWrites: false, scope: 'Only current Nissin group item index and Myojo official all-products list; no historical indexes, news or external shops.' }

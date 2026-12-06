@@ -1,3 +1,5 @@
+import { uniqueProducts } from './lib/manufacturer-products.mjs'
+export { uniqueProducts }
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
@@ -46,16 +48,7 @@ export function parseProduct(html, sourceUrl, source) {
   if (new URL(imageUrl).origin !== origins[source] || /\.pdf(?:$|\?)/i.test(imageUrl)) return fail('Non-image or external image origin')
   return { barcode, name, brand: '', pack, category: '食品', description: '', imageUrl, sourceUrl, catalogSource: source }
 }
-export function uniqueProducts(products) {
-  const rows = new Map(), excluded = [], conflicts = new Set()
-  for (const row of products) {
-    const key = row.barcode.padStart(14, '0'), previous = rows.get(key)
-    if (conflicts.has(key)) excluded.push({ ...row, reason: 'Conflicting JAN identity' })
-    else if (previous && (previous.name !== row.name || previous.pack !== row.pack)) { conflicts.add(key); rows.delete(key); excluded.push({ ...previous, reason: 'Conflicting JAN identity' }, { ...row, reason: 'Conflicting JAN identity' }) }
-    else rows.set(key, row)
-  }
-  return { rows: [...rows.values()], excluded }
-}
+
 export function knownBarcodes(snapshot) {
   if (!Array.isArray(snapshot.canonicalBarcodes) || snapshot.canonicalBarcodes.some(x => typeof x !== 'string' || !/^\d{14}$/.test(x))) throw Error('Invalid canonicalBarcodes snapshot')
   return new Set(snapshot.canonicalBarcodes)
