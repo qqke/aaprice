@@ -1,4 +1,4 @@
-import { readStackedShelfPrice } from "./shelf-stacked-price.mjs"
+import { readSideBySideShelfPrice, readStackedShelfPrice } from "./shelf-stacked-price.mjs"
 import { preferredShelfPrice } from "./admin-shelf-scan.mjs"
 import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
 import { appPath } from "./paths.mjs"
@@ -44,6 +44,8 @@ export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, b
   if (!priceOnly) {
     const stacked = await readStackedShelfPrice(worker, canvas, barcode)
     if (stacked.price || stacked.ambiguous) return stacked.price
+    const adjacent = await readSideBySideShelfPrice(worker, canvas, barcode)
+    if (adjacent) return adjacent
   }
   const gray = document.createElement("canvas")
   gray.width = canvas.width

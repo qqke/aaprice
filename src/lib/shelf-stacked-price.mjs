@@ -73,6 +73,42 @@ export function printedGross(baseText, lowerText) {
   return matches.size === 1 ? String([...matches][0]) : ""
 }
 
+// Some labels print a large net amount and a smaller gross amount side by side.
+// Restrict OCR to the price area beside the detected JAN: reading the whole
+// frame also picks up the JAN, weights and neighbouring products.
+export function adjacentGrossFromText(text) {
+  const amounts = [...new Set(numericTokens(text).filter(value => value >= 50))]
+  if (amounts.length !== 2) return ""
+  const [net, gross] = amounts.sort((a, b) => a - b)
+  return printedGross(String(net), String(gross))
+}
+
+export async function readSideBySideShelfPrice(worker, source, barcode) {
+  if (!barcode?.width || !source?.width || !source?.height) return ""
+  const span = barcode.width * source.width
+  const left = Math.max(0, Math.floor((barcode.x + barcode.width) * source.width - span * .04))
+  const top = Math.max(0, Math.floor(barcode.y * source.height - span * .45))
+  const bottom = Math.min(source.height, Math.ceil(barcode.y * source.height + span * .5))
+  if (span < 45 || source.width - left < span * .8 || bottom - top < 25) return ""
+  const region = crop(source, left, top, source.width - left, bottom - top, Math.min(2, 700 / (source.width - left)))
+  if (!region) return ""
+  try {
+    const { data } = await worker.recognize(region.out, { tessedit_pageseg_mode: "11" })
+    const whole = adjacentGrossFromText(data.text)
+    if (whole) return whole
+    const amounts = []
+    for (const line of findShelfAmountLines(region.out)) {
+      const image = makeAmountLineImage(region.out, line)
+      try {
+        const result = await worker.recognize(image, { tessedit_pageseg_mode: "7" })
+        const value = numericTokens(result.data.text.replace(/[.,]\s*$/, ""))
+        if (value.length === 1 && value[0] >= 50 && result.data.confidence >= 50) amounts.push(value[0])
+      } finally { image.width = image.height = 0 }
+    }
+    return adjacentGrossFromText(amounts.join("\n"))
+  } finally { region.out.width = region.out.height = 0 }
+}
+
 // 税込 and 円 are often set in smaller type on the same baseline. The
 // tops of the large digits locate their horizontal extent independently of their value.
 function tallDigitSpan(line) {
