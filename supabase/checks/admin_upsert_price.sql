@@ -67,6 +67,12 @@ begin
   saved := public.admin_upsert_price(quote);
   edited := public.admin_upsert_price(quote || jsonb_build_object('id', gen_random_uuid(), 'price_yen', 234));
   if edited.id <> saved.id or edited.price_yen <> 234 then raise exception 'Daily overwrite failed'; end if;
+  begin
+    perform public.admin_upsert_price(quote || '{"collected_at":"2026-01-12T14:58:00Z"}'::jsonb);
+    raise exception 'Older observation replaced a newer quote';
+  exception when raise_exception then
+    if sqlerrm not like 'A newer shelf price exists%' then raise; end if;
+  end;
   edited := public.admin_upsert_price(quote || '{"is_member_price":true}'::jsonb);
   if edited.id = saved.id then raise exception 'Member quote replaced ordinary quote'; end if;
   edited := public.admin_upsert_price(quote || '{"collected_at":"2026-01-12T15:00:00Z"}'::jsonb);

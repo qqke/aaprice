@@ -21,11 +21,13 @@ test("admin RPCs preserve routes, payloads, tokens and result shapes", async () 
   const calls = []
   const row = { id: "fixture" }
   const functions = load(async (...args) => { calls.push(args); return [row] }, async () => ({ access_token: "admin-token" }))
-  const payload = { product_id: "fixture" }
+  const payload = { product_id: "fixture", store_id: "shop", price_yen: 100 }
+  const unlisted = { barcode: "4987241155712", id: "retry", store_id: "shop", price_yen: 100 }
+  await assert.rejects(functions.adminUpsertPrice({ ...payload, price_yen: 1.5 }), /price_yen/)
   const results = await Promise.all(methods.map(name => functions[name](payload)))
   assert.deepEqual(results, [row, row, row, [row], row, row, ...Array(5).fill([row])])
-  await functions.adminUpsertPrice({ barcode: "4987241155712" })
-  assert.deepEqual(calls, routes.map((route, index) => [route, { payload: index === 11 ? { barcode: "4987241155712" } : payload }, "admin-token"]))
+  await functions.adminUpsertPrice(unlisted)
+  assert.deepEqual(calls, routes.map((route, index) => [route, { payload: index === 11 ? unlisted : payload }, "admin-token"]))
 })
 
 test("missing optional migrations return empty data while access errors propagate", async () => {

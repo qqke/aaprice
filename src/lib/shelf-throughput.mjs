@@ -53,6 +53,11 @@ export async function saveShelfChunks(rows, handlers) {
     if (typeof handlers?.[fn] !== "function") throw new TypeError(`saveShelfChunks missing required handler: ${fn}`)
   }
   const { lookup, write, previous, checkpoint, complete, active, describeError } = handlers
+  const ids = new Set()
+  for (const [index, row] of rows.entries()) {
+    if (!row?.id || ids.has(row.id)) throw new TypeError(`saveShelfChunks row ${index + 1} needs a unique retry id`)
+    ids.add(row.id)
+  }
   let saved = 0
   for (let start = 0; start < rows.length && active(); start += shelfChunkSize) {
     const chunk = rows.slice(start, start + shelfChunkSize)
@@ -151,14 +156,17 @@ export function storeShelfDraft(userId, rows) {
 }
 
 export function readShelfDraft(userId) {
-  try {
-    const value = sessionStorage.getItem("aprice:shelf-draft:1:" + userId)
-    if (!value) return []
-    const [shops, items] = JSON.parse(value)
-    const byId = new Map(shops.map(shop => [shop.id, shop]))
-    return items.map(([id, storeId, code, price, member, collectedAt, attempted, productId, name, priceEdited, error, stableWriteId]) => ({
-      id, store: byId.get(storeId), code, price, member, collectedAt, attempted,
-      product: productId ? { id: productId, name } : null, priceEdited, error, ...(stableWriteId === true && { stableWriteId }),
-    })).filter(row => row.store && row.id && row.collectedAt)
-  } catch { return [] }
+  const value = sessionStorage.getItem("aprice:shelf-draft:1:" + userId)
+  if (value === null || value === undefined) return []
+  const [shops, items] = JSON.parse(value)
+  const byId = new Map(shops.map(shop => [shop.id, shop]))
+  const seen = new Set()
+  return items.map(([id, storeId, code, price, member, collectedAt, attempted, productId, name, priceEdited, error, stableWriteId], index) => {
+    if (!id || seen.has(id) || !byId.has(storeId) || !Number.isFinite(Date.parse(collectedAt))) {
+      throw new Error(`Invalid shelf draft identity at row ${index + 1}`)
+    }
+    seen.add(id)
+    return { id, store: byId.get(storeId), code, price, member, collectedAt, attempted,
+      product: productId ? { id: productId, name } : null, priceEdited, error, ...(stableWriteId === true && { stableWriteId }) }
+  })
 }

@@ -152,7 +152,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
     const epoch = scanEpochRef.current
     setSubmitting(true)
     try {
-      const saved = await adminUpsertPrice({ product_id: product.id, store_id: scanStore.id, price_yen: Number(price), source: "manual", note: "价签扫描" })
+      const saved = await adminUpsertPrice({ product_id: product.id, store_id: scanStore.id, price_yen: Number(price), collected_at: product.collectedAt, source: "manual", note: "价签扫描" })
       if (!saved?.id || saved.product_id !== product.id || saved.store_id !== scanStore.id || saved.price_yen !== Number(price)) {
         throw new Error("数据库回执与输入不一致，请重试。")
       }
@@ -212,6 +212,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
     }
     if (scanBusyRef.current || saveBusyRef.current) return
     scanBusyRef.current = true
+    const collectedAt = new Date().toISOString()
     const epoch = scanEpochRef.current
     setLookingUp(true)
     setManualCode(barcode)
@@ -250,10 +251,11 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
       }
       const product = supabaseConfigured ? mapProductRow(row) : row
       if (enableOcr && session && supabaseConfigured) {
-        pendingProductRef.current = product
-        setPendingProduct(product)
+        const observation = { ...product, collectedAt }
+        pendingProductRef.current = observation
+        setPendingProduct(observation)
         setStatus(priceResult.price ? "请确认商品、门店和含税价格。" : "未能确定含税价格，请手动填写后保存。")
-        if (saveMode === "auto" && scanStore && priceResult.automatic) await saveScan(product, priceResult.price)
+        if (saveMode === "auto" && scanStore && priceResult.automatic) await saveScan(observation, priceResult.price)
       } else {
         stopCamera()
         try { navigator.vibrate?.(40) } catch {}

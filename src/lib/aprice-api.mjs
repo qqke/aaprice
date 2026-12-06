@@ -62,15 +62,15 @@ async function request(path, { method = "GET", query, body, token, prefer, signa
 
   for (let attempt = 0; attempt < (canRetry ? 2 : 1); attempt++) {
     if (attempt > 0) {
-      if (signal?.aborted) break
+      if (signal?.aborted) throw signal.reason
       await new Promise((resolve) => setTimeout(resolve, 120 + Math.floor(Math.random() * 80)))
-      if (signal?.aborted) break
+      if (signal?.aborted) throw signal.reason
     }
-    let response
+    let response, text
     try {
       response = await fetch(url, {
         method,
-        signal: signal || AbortSignal.timeout(15000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
         headers: {
           apikey: SUPABASE_ANON_KEY,
           Authorization: `Bearer ${token || SUPABASE_ANON_KEY}`,
@@ -80,6 +80,7 @@ async function request(path, { method = "GET", query, body, token, prefer, signa
         },
         ...(body ? { body: JSON.stringify(body) } : {}),
       })
+      text = await response.text()
     } catch (error) {
       const durationMs = Math.round(performance.now() - startedAt)
       lastError = new ApiError(error?.message || "Network request failed", {
@@ -96,7 +97,6 @@ async function request(path, { method = "GET", query, body, token, prefer, signa
     }
 
     const durationMs = Math.round(performance.now() - startedAt)
-    const text = await response.text()
     let parsed
     if (text) {
       try { parsed = JSON.parse(text) } catch { parsed = undefined }
@@ -239,11 +239,14 @@ export async function fetchShelfProducts(codes) {
   const limit = 256
   for (let offset = 0; forms.length && offset < forms.length; offset += limit) {
     const slice = forms.slice(offset, offset + limit)
-    const page = await request("products", { query: { select: "id,name,barcode", barcode: `in.(${slice.join(",")})`, order: "id", limit, offset: 0 } })
-    for (const product of page) {
-      const key = catalogGtin(product.barcode)
-      if (!grouped.has(key)) grouped.set(key, [])
-      grouped.get(key).push(product)
+    for (let pageOffset = 0; ; pageOffset += limit) {
+      const page = await request("products", { query: { select: "id,name,barcode", barcode: `in.(${slice.join(",")})`, order: "id", limit, offset: pageOffset } })
+      for (const product of page) {
+        const key = catalogGtin(product.barcode)
+        if (!grouped.has(key)) grouped.set(key, [])
+        grouped.get(key).push(product)
+      }
+      if (page.length < limit) break
     }
   }
   return new Map(codes.map(code => {
@@ -266,12 +269,20 @@ export async function fetchProductById(id, { signal } = {}) {
   return rows?.[0] || null
 }
 
-export async function fetchProductsByIds(ids = []) {
-  if (!Array.isArray(ids)) throw new TypeError("fetchProductsByIds expects an array of IDs")
-  const values = [...new Set(ids.map((id) => String(id || "").trim()).filter(Boolean))].slice(0, 500)
-  if (!values.length) return []
-  return request("products", { query: { select: "*", id: `in.(${quoteInList(values)})`, limit: values.length } })
+async function fetchByIds(table, ids) {
+  if (!Array.isArray(ids)) throw new TypeError(`fetchByIds(${table}) expects an array of IDs`)
+  const values = [...new Set(ids.map(id => String(id ?? "").trim()).filter(Boolean))]
+  const rows = []
+  for (let offset = 0; offset < values.length; offset += 100) {
+    const batch = values.slice(offset, offset + 100)
+    const page = await request(table, { query: { select: "*", id: `in.(${quoteInList(batch)})`, limit: batch.length } })
+    rows.push(...page)
+  }
+  return rows
 }
+
+export const fetchProductsByIds = (ids = []) => fetchByIds("products", ids)
+export const fetchStoresByIds = (ids = []) => fetchByIds("stores", ids)
 
 export async function searchStores(term = "", limit = 100, offset = 0, { location, physicalOnly = false } = {}) {
   return rpc("search_public_stores", { payload: {
@@ -279,17 +290,6 @@ export async function searchStores(term = "", limit = 100, offset = 0, { locatio
     offset: Math.max(0, Math.min(1_000_000, Math.trunc(Number(offset)) || 0)), physical_only: physicalOnly,
     ...(location && Number.isFinite(location.lat) && Number.isFinite(location.lng) ? { lat: location.lat, lng: location.lng } : {}),
   } })
-}
-
-export async function fetchStoresByIds(ids = []) {
-  const values = [...new Set(ids.map((id) => String(id || "").trim()).filter(Boolean))].slice(0, 500)
-  if (!values.length) return []
-  const pages = await Promise.all(Array.from({ length: Math.ceil(values.length / 100) }, (_, page) => {
-    const batch = values.slice(page * 100, (page + 1) * 100)
-    const quoted = batch.map((id) => `"${id.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",")
-    return request("stores", { query: { select: "*", id: `in.(${quoted})`, limit: batch.length } })
-  }))
-  return pages.flat()
 }
 
 export async function fetchPricesForProduct(productId, { token, lat, lng, limit = 120 } = {}) {
@@ -650,8 +650,16 @@ export const adminReviewProductSubmission = (id, action, note = "") =>
 export const adminUpsertProduct = (payload) =>
   userRpc(payload.needs_details ? "admin_complete_scanned_product" : "admin_upsert_product", { payload })
 export const adminUpsertStore = (payload) => userRpc("admin_upsert_store", { payload })
-export const adminUpsertPrice = (payload) =>
-  userRpc(payload.barcode && !payload.product_id ? "admin_save_unlisted_shelf_price" : "admin_upsert_price", { payload })
+export async function adminUpsertPrice(payload) {
+  if (!payload?.store_id) throw new TypeError("adminUpsertPrice requires store_id")
+  if (!payload.product_id && (!payload.barcode || !payload.id)) {
+    throw new TypeError("adminUpsertPrice requires product_id, or barcode and a stable retry id")
+  }
+  if (!Number.isInteger(payload.price_yen) || payload.price_yen < 1 || payload.price_yen > 2147483647) {
+    throw new RangeError("price_yen must be an integer from 1 to 2147483647")
+  }
+  return userRpc(payload.product_id ? "admin_upsert_price" : "admin_save_unlisted_shelf_price", { payload })
+}
 
 export async function findAdminPriceSnapshot({ product_id, store_id, is_member_price, collected_at }) {
   const session = await requireSession()
@@ -777,6 +785,7 @@ export function offersFromPriceRows(rows = []) {
 
 export function friendlyApiError(error) {
   const message = String(error?.message || error || "")
+  if (message.startsWith("A newer shelf price exists")) return "门店已有更新的报价，请核对最新价格后重新采集。"
   if (error?.name === "TimeoutError") return "请求超时，请稍后重试。"
   if (error?.status === 401 || /jwt expired|invalid token/i.test(message)) return "登录状态已失效，请重新登录。"
   if (error?.status >= 500 || /upstream gateway returned html/i.test(message)) return "服务暂时不可用，请稍后重试。"

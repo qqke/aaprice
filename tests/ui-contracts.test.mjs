@@ -19,7 +19,7 @@ test("keeps production UI interaction contracts", async () => {
     readSource("src/components/ProductImage.jsx"),
   ])
 
-  assert.match(buttons, /default:\s*\n\s*"h-11[^"]*md:h-10/, "buttons need 44px mobile targets")
+  assert.match(buttons, /default:\s*"h-11[^"]*md:h-10/, "buttons need 44px mobile targets")
   assert.match(inputs, /"h-11[^"]*md:h-10/, "inputs need 44px mobile targets")
   assert.doesNotMatch(buttons, /md:h-[678]/, "desktop buttons must not shrink below usable targets")
   assert.doesNotMatch(inputs, /md:h-8/, "desktop inputs must not shrink below usable targets")

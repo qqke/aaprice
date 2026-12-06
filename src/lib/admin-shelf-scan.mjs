@@ -2,7 +2,7 @@ import { rotateScanImage } from "./barcode-scanner.mjs"
 import { decodeEanFromCanvas } from "./ean-decoder.mjs"
 import { catalogGtin } from "./gtin.mjs"
 import { logDiagnostic } from "./logger.mjs"
-import { isTaxPair, MAX_SHELF_PRICE_YEN, parseYenToken } from "./tax-price.mjs"
+import { findMatchingGrossAmounts, MAX_SHELF_PRICE_YEN, parseYenToken } from "./tax-price.mjs"
 
 export function productCode(value) {
   const input = String(value || "").normalize("NFKC").trim()
@@ -33,25 +33,25 @@ export function preferredShelfPrice(text, { requireTaxEvidence = false } = {}) {
     // OCR often appends a dot/comma for 円 or an underline. Keep real decimal and grouping marks.
     .replace(/(\d)[.,](?=\s|$)/g, "$1")
   const amounts = new Set()
-  const taxed = []
-  const currency = []
+  let highestTaxed = 0, highestCurrency = 0, previousEnd = 0
   for (const match of normalized.matchAll(/(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{1,6})(?![\d.,])/g)) {
+    const before = normalized.slice(previousEnd, match.index)
+    previousEnd = match.index + match[0].length
     const price = parseYenToken(match[1])
     if (!price) continue
-    const before = normalized.slice(0, match.index)
     const after = normalized.slice(match.index + match[0].length)
     if (/^\s*(?:%|mg|kg|ml|g\b|錠|粒|個|枚|本入)/i.test(after)) continue
     amounts.add(price)
-    if (/税\s*込(?:み|価格)?[ \t:¥(]*$/.test(before) || /^[ \t]*(?:円[ \t]*)?\([ \t]*税\s*込/.test(after)) taxed.push(price)
-    if (/¥[ \t]*$/.test(before) || /^[ \t]*円/.test(after)) currency.push(price)
+    if (/税\s*込(?:み|価格)?[ \t:¥(]*$/.test(before) || /^[ \t]*(?:円[ \t]*)?\([ \t]*税\s*込/.test(after)) highestTaxed = Math.max(highestTaxed, price)
+    if (/¥[ \t]*$/.test(before) || /^[ \t]*円/.test(after)) highestCurrency = Math.max(highestCurrency, price)
   }
-  if (taxed.length) return String(Math.max(...taxed))
+  if (highestTaxed) return String(highestTaxed)
   const numbers = [...amounts]
-  const pairs = numbers.filter((gross) => numbers.some((net) => isTaxPair(net, gross)))
-  if (pairs.length) return String(Math.max(...pairs))
+  const pairs = findMatchingGrossAmounts(numbers, numbers)
+  if (pairs.length) return String(pairs.reduce((a, b) => Math.max(a, b)))
   if (requireTaxEvidence) return ""
-  if (currency.length) return String(Math.max(...currency))
-  return numbers.length ? String(Math.max(...numbers)) : ""
+  if (highestCurrency) return String(highestCurrency)
+  return numbers.length ? String(numbers.reduce((a, b) => Math.max(a, b))) : ""
 }
 
 export function classifyShelfCodes(values) {

@@ -1,15 +1,18 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import test from "node:test"
-const source = readFileSync(new URL("../src/lib/aprice-api.mjs", import.meta.url), "utf8")
-const start = source.indexOf("export async function searchStores(")
-const handler = source.slice(start, source.indexOf("\nexport async function fetchPricesForProduct", start)).replaceAll("export ", "")
-test("store search sends literal terms, global location and physical filter with bounded public reads", async () => {
+test("store search preserves literal terms, coordinates, ID quoting and pagination", async t => {
+  globalThis.__APriceConfig = { supabaseUrl: "https://catalog.example", supabaseAnonKey: "fixture" }
+  t.after(() => { delete globalThis.__APriceConfig })
+  const api = await import("../src/lib/aprice-api.mjs")
   const calls = []
-  const api = new Function("rpc", "request", `${handler}; return {searchStores,fetchStoresByIds}`)(
-    async (name, body) => { calls.push({ name, body }); return [{ id: "global-store" }] },
-    async (name, body) => { calls.push({ name, body }); return [] },
-  )
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const name = url.pathname.split("/").at(-1)
+    const body = options.body ? JSON.parse(options.body) : { query: {
+      id: url.searchParams.get("id"), limit: Number(url.searchParams.get("limit")),
+    } }
+    calls.push({ name, body })
+    return Response.json(name === "search_public_stores" ? [{ id: "global-store" }] : [])
+  })
   assert.deepEqual(await api.searchStores(' 名称%_"(), ', 900, 30, { location: {lat:35,lng:139}, physicalOnly:true }), [{ id: "global-store" }])
   assert.deepEqual(calls[0], { name:"search_public_stores", body:{payload:{query:'名称%_"(),',limit:500,offset:30,physical_only:true,lat:35,lng:139}} })
   await api.searchStores("", 30, -1, { location:{lat:null,lng:null} })
@@ -20,6 +23,6 @@ test("store search sends literal terms, global location and physical filter with
   await api.fetchStoresByIds(['s"1', 's"1', ""])
   assert.equal(calls[2].body.query.limit, 1)
   assert.equal(calls[2].body.query.id, 'in.("s\\"1")')
-  await api.fetchStoresByIds(Array.from({length:201},(_,i)=>`store-${i}`))
-  assert.deepEqual(calls.slice(3).map(call=>call.body.query.limit),[100,100,1])
+  await api.fetchStoresByIds(Array.from({length:501},(_,i)=>`store-${i}`))
+  assert.deepEqual(calls.slice(3).map(call=>call.body.query.limit),[100,100,100,100,100,1])
 })

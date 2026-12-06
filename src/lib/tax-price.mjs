@@ -9,13 +9,20 @@ export function parseYenToken(token) {
 }
 
 export function isTaxPair(net, gross) {
-  return net >= 10 && net < gross && (Math.abs(gross - net * 1.08) < 1 || Math.abs(gross - net * 1.1) < 1)
+  return net >= 10 && net < gross && (Math.abs(gross * 100 - net * 108) < 100 || Math.abs(gross * 100 - net * 110) < 100)
 }
 
 export function findMatchingGrossAmounts(nets, grosses) {
-  const matches = []
-  for (const gross of grosses) {
-    if (nets.some((net) => isTaxPair(net, gross))) matches.push(gross)
+  if (nets.length <= 2) return grosses.filter(gross => nets.some(net => isTaxPair(net, gross)))
+  const possible = new Set()
+  for (const net of nets) {
+    if (net < 10) continue
+    for (const rate of [108, 110]) {
+      const scaled = net * rate
+      const lower = Math.floor(scaled / 100)
+      if (lower > net) possible.add(lower)
+      possible.add(Math.ceil(scaled / 100))
+    }
   }
-  return matches
+  return grosses.filter(gross => possible.has(gross))
 }

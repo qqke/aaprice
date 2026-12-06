@@ -1,3 +1,4 @@
+import { logDiagnostic } from "@/lib/logger.mjs"
 import SaveNotice from "@/components/SaveNotice"
 import { Fragment, useLayoutEffect, useEffect, useMemo, useRef, useState } from "react"
 import { Camera, Image, Store, Plus, Save, ScanLine, LocateFixed } from "lucide-react"
@@ -31,10 +32,17 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const [query, setQuery] = useState("")
   const [backupStores, setBackupStores] = useState([])
   const [storeStatus, setStoreStatus] = useState("")
-  const [queue, setQueue] = useState(() => readShelfDraft(userId))
+  const [draft] = useState(() => {
+    try { return { rows: readShelfDraft(userId), warning: "" } }
+    catch (error) {
+      logDiagnostic("shelf-draft", "error", "restore_failed", { error })
+      return { rows: [], warning: "读取草稿失败，原草稿已保留。当前录入无法自动暂存，请在关闭页面前保存报价。" }
+    }
+  })
+  const [queue, setQueue] = useState(draft.rows)
   const rows = useRef(queue)
   const [page, setPage] = useState(0)
-  const [draftWarning, setDraftWarning] = useState("")
+  const [draftWarning, setDraftWarning] = useState(draft.warning)
   const index = useRef(null)
   const draftTimer = useRef()
   const sheetInput = useRef(null)
@@ -65,10 +73,12 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   function persistDraft() {
     clearTimeout(draftTimer.current)
     draftTimer.current = undefined
+    if (draft.warning) return
     try {
       storeShelfDraft(userId, rows.current)
       if (active.current) setDraftWarning("")
-    } catch {
+    } catch (error) {
+      logDiagnostic("shelf-draft", "warn", "persist_failed", { rows: rows.current.length, error })
       if (active.current) setDraftWarning("浏览器无法保存本页草稿，请保持页面打开直到保存完成。")
     }
   }
