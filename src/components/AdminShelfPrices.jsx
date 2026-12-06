@@ -257,11 +257,11 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     latestLiveId.current = row.id
     setNotice({ text: "已加入待保存列表", detail: `条码尾号 ${code.slice(-4)} · 可以扫下一件` })
     retryFrame.current = null
-    enqueueLivePrice(row, image, true, barcode)
+    enqueueLivePrice(row, image, 3, barcode)
     return { accepted: true, added: true, message: code + " 已加入列表，可以扫下一张。" }
   }
 
-  function enqueueLivePrice(row, image, allowRetry, barcode) {
+  function enqueueLivePrice(row, image, retriesLeft, barcode) {
     const jobs = liveJobs.current
     const frame = makeShelfPriceImage(image)
     jobs.count++
@@ -269,7 +269,9 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     jobs.tail = jobs.tail.then(async () => {
       if (!active.current) { frame.width = frame.height = 0; return }
       const result = await fillPrice(row.id, frame, false, barcode)
-      if (allowRetry && result.retry && latestLiveId.current === row.id) retryFrame.current = { row, after: performance.now() + 350 }
+      if (retriesLeft && result.retry && latestLiveId.current === row.id) {
+        retryFrame.current = { row, remaining: retriesLeft, after: performance.now() + 650 }
+      }
     }).catch(() => {
       frame.width = frame.height = 0
     }).finally(() => {
@@ -284,8 +286,8 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     retryFrame.current = null
     const row = rows.current.find(item => item.id === ticket.row.id)
     if (!row || row.code !== code || row.price || row.priceEdited || row.attempted) return
-    enqueueLivePrice(row, image, false, barcode)
-    return "正在用这一帧补读含税价，请稍稳一下。"
+    enqueueLivePrice(row, image, ticket.remaining - 1, barcode)
+    return "正在补读含税价，请保持价签平稳。"
   }
 
   function openPhoto(input, id = "", mode = "both") {
@@ -463,9 +465,9 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       : row), false)
   }
 
-  return <div className="grid items-start gap-4 xl:grid-cols-[minmax(18rem,0.8fr)_minmax(0,1.5fr)]">
+  return <div className="grid items-start gap-4 xl:grid-cols-[minmax(25rem,1.15fr)_minmax(0,1fr)]">
     <SaveNotice notice={notice} />
-    <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-5 xl:sticky xl:top-4">
+    <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-3 sm:p-5 xl:sticky xl:top-4">
       <h2 className="flex items-center gap-2 text-lg font-semibold"><ScanLine aria-hidden="true" className="size-5 text-primary" />价签快速录价</h2>
       {recording && <p className="flex items-center gap-2 text-sm"><Store className="size-4 shrink-0 text-primary" />{selectedStore?.name}</p>}
       <div className={recording ? "hidden" : "grid gap-2 sm:grid-cols-2 xl:grid-cols-1"}>
@@ -502,13 +504,11 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       {storeStatus && <p className="text-xs text-muted-foreground" role="status">{storeStatus}</p>}
       <input type="file" accept="image/*" capture="environment" hidden ref={cameraInput} onChange={scanPhoto} />
       <input type="file" accept="image/*" hidden ref={galleryInput} onChange={scanPhoto} />
-      <div className="grid grid-cols-2 gap-2 border-t pt-3 sm:grid-cols-3 xl:grid-cols-2">
-        {recording
-          ? <Button size="lg" className="col-span-2 min-h-12 sm:col-span-1 xl:col-span-2" onClick={() => { setStreaming(false); setCameraStatus("已停止扫描，可以核对并保存。") }}>停止扫描</Button>
-          : <Button size="lg" className="col-span-2 min-h-12 sm:col-span-1 xl:col-span-2" disabled={Boolean(busy)} onClick={requestScan}><ScanLine />连续扫描</Button>}
+      {!recording && <div className="grid grid-cols-2 gap-2 border-t pt-3 sm:grid-cols-3 xl:grid-cols-2">
+        <Button size="lg" className="col-span-2 min-h-14 sm:col-span-1 xl:col-span-2" disabled={Boolean(busy)} onClick={requestScan}><ScanLine />连续扫描</Button>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput)}><Camera />拍价签</Button>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(galleryInput)}><Image />选照片</Button>
-      </div>
+      </div>}
       {cameraStatus && <p role="status" className="text-sm">{cameraStatus}</p>}
       {busy === "scan" && !recording && status && <p role="status" className="text-sm text-primary">{status}</p>}
       {latestLive && <p role="status" className="text-sm">
@@ -516,6 +516,9 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
           latestLive.priceMessage || "正在识别含税价…"}
       </p>}
       {recording && <ShelfStream onCapture={captureLive} onRetry={retryLivePrice} onStop={(message) => { setStreaming(false); setCameraStatus(message) }} />}
+      {recording && <div className="sticky bottom-0 z-10 -mx-3 border-t bg-card/95 px-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] pt-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0">
+        <Button size="lg" className="min-h-14 w-full" onClick={() => { setStreaming(false); setCameraStatus("已停止扫描，可以核对并保存。") }}>停止扫描 · 核对价格</Button>
+      </div>}
     </section>
 
     <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">

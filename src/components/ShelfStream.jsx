@@ -99,12 +99,13 @@ export default function ShelfStream({ onCapture, onRetry, onStop }) {
   }, [])
 
   return <div className="space-y-2">
-    <div className="relative aspect-video overflow-hidden rounded-xl bg-black">
+    <div className="relative aspect-square min-h-[min(65svh,20rem)] max-h-[65svh] overflow-hidden rounded-2xl bg-black sm:aspect-[16/10] sm:min-h-0 sm:max-h-none">
       <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 size-full object-cover" aria-label="连续扫描相机" />
-      <div ref={guideRef} className="pointer-events-none absolute inset-[6%] rounded-lg border-2 border-white/90" />
+      <div ref={guideRef} className="pointer-events-none absolute inset-x-[3%] inset-y-[9%] rounded-xl border-2 border-white/90 shadow-[0_0_0_999px_#0003]" />
+      <span className="pointer-events-none absolute left-1/2 top-[11%] -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white">一张价签 · 条码和含税价都入框</span>
     </div>
-    {pace && <p className="text-sm tabular-nums">本轮已扫 {pace.count} 件 · {pace.rate} 件/分钟 · 两小时目标需平均保存 84 件/分钟</p>}
-    <p className="text-xs text-muted-foreground">让一张价签尽量占满框，条码和较小的含税数字都要清晰；有反光时，稍微改变拍摄角度。</p>
-    <p role="status" className="text-sm">{message}</p>
+    {pace && <p className="text-sm tabular-nums">本轮已扫 {pace.count} 件 · {pace.rate} 件/分钟</p>}
+    <p role="status" className="min-h-11 rounded-xl bg-muted px-3 py-3 text-sm font-medium" aria-live="polite">{message}</p>
+    <p className="text-xs text-muted-foreground">保持价签平稳，条码和右侧小号含税数字都要清晰；有反光时稍微改变角度。</p>
   </div>
 }
