@@ -62,6 +62,16 @@ begin
     raise exception 'Admin price insert or update failed';
   end if;
 
+  -- Tokyo midnight starts a fresh quote. A second scanner has its own retry ID.
+  quote := quote || jsonb_build_object('daily', true, 'collected_at', '2026-01-12T14:59:00Z');
+  saved := public.admin_upsert_price(quote);
+  edited := public.admin_upsert_price(quote || jsonb_build_object('id', gen_random_uuid(), 'price_yen', 234));
+  if edited.id <> saved.id or edited.price_yen <> 234 then raise exception 'Daily overwrite failed'; end if;
+  edited := public.admin_upsert_price(quote || '{"is_member_price":true}'::jsonb);
+  if edited.id = saved.id then raise exception 'Member quote replaced ordinary quote'; end if;
+  edited := public.admin_upsert_price(quote || '{"collected_at":"2026-01-12T15:00:00Z"}'::jsonb);
+  if edited.id = saved.id then raise exception 'Tokyo midnight reused yesterday''s quote'; end if;
+
   -- Use an unlisted valid JAN, then read back the actual quote and retry its ID.
   loop
     gtin_body := '29' || lpad(floor(random() * 10000000000)::bigint::text, 10, '0');

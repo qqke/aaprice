@@ -1,3 +1,4 @@
+import SaveNotice from "@/components/SaveNotice"
 import { Fragment, useLayoutEffect, useEffect, useMemo, useRef, useState } from "react"
 import { Camera, Image, Store, Plus, Save, ScanLine, LocateFixed } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -39,6 +40,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const sheetInput = useRef(null)
   const [busy, setBusy] = useState("")
   const [status, setStatus] = useState("")
+  const [notice, setNotice] = useState(null)
   const [receipt, setReceipt] = useState(null)
   const [streaming, setStreaming] = useState(false)
   const [paste, setPaste] = useState("")
@@ -243,6 +245,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     if (jobs.count >= 3) return { accepted: false, message: "前几张正在识别，请将当前价签留在框内。" }
     if (!appendScan(row)) return { accepted: true, message: "此条码已在列表中，请移到下一张价签。" }
     latestLiveId.current = row.id
+    setNotice({ text: "已加入待保存列表", detail: `条码尾号 ${code.slice(-4)} · 可以扫下一件` })
     retryFrame.current = null
     enqueueLivePrice(row, image, true, barcode)
     return { accepted: true, added: true, message: code + " 已加入列表，可以扫下一张。" }
@@ -429,6 +432,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
           + (rows.current.length ? " 剩余 " + rows.current.length + " 条已保留，可编辑后重试。" : "")
           + (firstError ? " 条码 " + (firstError.code || "未填写") + "：" + firstError.error : ""))
         if (confirmed.length) {
+          setNotice({ text: `已保存 ${confirmed.length} 条价格`, detail: rows.current.length ? `剩余 ${rows.current.length} 条待处理` : lastStore && confirmed.at(-1).storeName })
           setReceipt({ time: new Date(), items: confirmed })
           onSaved()
         }
@@ -440,12 +444,15 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const latestLive = recording && queue.at(-1)?.id === latestLiveId.current ? queue.at(-1) : null
   const canCapture = Boolean(selectedStore) && !busy && !recording
   function editPrice(id, value) {
+    value = value.normalize("NFKC").trim()
+    if (/^\d{1,3}(,\d{3})+$/.test(value)) value = value.replaceAll(",", "")
     changeRows(items => items.map(row => row.id === id
       ? { ...row, price: value, priceEdited: true, priceRevision: (row.priceRevision || 0) + 1, error: "" }
       : row), false)
   }
 
   return <div className="grid items-start gap-4 xl:grid-cols-[minmax(18rem,0.8fr)_minmax(0,1.5fr)]">
+    <SaveNotice notice={notice} />
     <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-5 xl:sticky xl:top-4">
       <h2 className="flex items-center gap-2 text-lg font-semibold"><ScanLine aria-hidden="true" className="size-5 text-primary" />价签快速录价</h2>
       {recording && <p className="flex items-center gap-2 text-sm"><Store className="size-4 shrink-0 text-primary" />{selectedStore?.name}</p>}
@@ -531,6 +538,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
             <tr id={"shelf-row-" + row.id} tabIndex={-1} className="align-top focus-within:bg-accent/40">
               <td className="px-1 pt-3 sm:px-2">
                 <Input data-field="code" aria-invalid={batch.line === first + index + 1 && batch.phase === "invalid-code"} aria-label={"第 " + (first + index + 1) + " 行条码"} inputMode="numeric" className="min-h-11 min-w-0 px-2 font-mono text-base" value={row.code} placeholder="商品条码" disabled={Boolean(busy) || row.attempted}
+                  enterKeyHint="next" onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && productCode(row.code)) focusRow(first + index, "price") }}
                   onChange={(event) => updateRow(row.id, { code: event.target.value, product: null, lookupMessage: "", error: "" })}
                   onBlur={() => { if (!row.product && !row.attempted && productCode(row.code)) void identify(row.id, row.code) }} />
                 <span className="mt-1 block break-words text-xs text-muted-foreground">{row.product?.name || row.lookupMessage || (!productCode(row.code) ? "请补扫或输入商品条码" : "")}</span>

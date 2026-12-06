@@ -4,9 +4,12 @@ import { readFileSync } from "node:fs"
 import { parseShelfPrice } from "../src/lib/scan-price.mjs"
 
 test("shelf price prefers explicit tax inclusive amount, never barcode fragments", () => {
+  assert.deepEqual(parseShelfPrice("1,490\n1,639", 95), { price: "1639", automatic: true })
+  assert.deepEqual(parseShelfPrice("1,490\n1,639", 75), { price: "1639", automatic: false })
   assert.deepEqual(parseShelfPrice("1,490 円\n(税込 1,639 円)\n5841 4573555778839", 90), { price: "1639", automatic: true })
   assert.deepEqual(parseShelfPrice("2,490 円\n(税込 2,739 円)", 50), { price: "2739", automatic: false })
   assert.deepEqual(parseShelfPrice("税込 ￥１，６３９", 90), { price: "1639", automatic: true })
+  assert.deepEqual(parseShelfPrice("1490円（税別）\n￥1,639円（税込）", 90), { price: "1639", automatic: true })
   assert.deepEqual(parseShelfPrice("1490 円 1639 円", 90), { price: "1639", automatic: false })
   assert.deepEqual(parseShelfPrice("税込 1639 円\n税込 2739 円", 90), { price: "", automatic: false })
   assert.deepEqual(parseShelfPrice("4573555778839 5841", 90), { price: "", automatic: false })
@@ -15,7 +18,7 @@ test("shelf price prefers explicit tax inclusive amount, never barcode fragments
   assert.deepEqual(parseShelfPrice("¥1490", 90), { price: "1490", automatic: false })
 })
 
-const source = readFileSync(new URL("../src/components/CompareApp.jsx", import.meta.url), "utf8").replaceAll("\r\n", "\n")
+const source = readFileSync(new URL("../src/components/ScannerDialog.jsx", import.meta.url), "utf8").replaceAll("\r\n", "\n")
 const handler = source.slice(source.indexOf("  const saveScan = async"), source.indexOf("\n  useEffect(() => {\n    const cleanup"))
 test("automatic mode saves only a certain price with a selected store; manual mode waits", async () => {
   const lookupSource = source.slice(source.indexOf("  const lookup = async"), source.indexOf("\n  const submitMissing"))
@@ -40,14 +43,14 @@ test("automatic mode saves only a certain price with a selected store; manual mo
     assert.equal(pending.id, "product")
   }
 })
-test("scan saving requires store, prevents duplicate writes, preserves failed result for retry", async () => {
+test("scan saving requires store, allows same-day corrections, preserves failed result for retry", async () => {
   let attempts = 0
   let cleared = 0
   const context = {
     session: { user: { id: "user" } }, saveBusyRef: { current: false }, scanStore: null,
     scanEpochRef: { current: 0 }, openRef: { current: true }, pendingProductRef: { current: {} },
-    savedScansRef: { current: new Set() }, setSubmitting() {}, setStatus() {}, setRecognizedPrice() {},
-    async savePersonalLog() { if (++attempts === 1) throw new Error("offline") },
+    setNotice() {}, setSubmitting() {}, setStatus() {}, setRecognizedPrice() {},
+    async adminUpsertPrice(payload) { if (++attempts === 1) throw new Error("offline"); return { ...payload, id: "daily-quote" } },
     setPendingProduct() { cleared++ }, friendlyApiError: (error) => error.message,
   }
   const save = () => new Function(...Object.keys(context), `${handler}\nreturn saveScan`)(...Object.values(context))({ id: "product", name: "Product" }, "1639")
@@ -58,8 +61,8 @@ test("scan saving requires store, prevents duplicate writes, preserves failed re
   assert.equal(cleared, 0)
   await save()
   await save()
-  assert.equal(attempts, 2)
-  assert.equal(cleared, 1)
+  assert.equal(attempts, 3)
+  assert.equal(cleared, 2)
 })
 
 test("ordinary barcode lookup opens the product without entering price confirmation", async () => {
@@ -84,7 +87,6 @@ test("ordinary barcode lookup opens the product without entering price confirmat
   await new Function(...Object.keys(context), `${lookupSource}\nreturn lookup`)(...Object.values(context))("4901234567894", { width: 200 }, {}, true)
   assert.equal(found.id, "product")
   assert.match(source, /const enableOcr = isAdmin && scanMode === "shelf"/)
-  assert.match(source, /session=\{session\} isAdmin=\{isAdmin\}/)
 })
 
 test("catalog lookup starts before OCR finishes and keeps the camera for confirmation", async () => {

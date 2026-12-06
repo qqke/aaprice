@@ -85,15 +85,17 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
           const existing = !row.stableWriteId && row.attempted && payload.product_id ? await previous(payload) : null
           if (!active()) return
           const id = existing?.id || row.id
+          let confirmedId = id
           if (!existing?.id || existing.price_yen !== payload.price_yen) {
-            const receipt = await write({ ...payload, id })
-            if (receipt?.id !== id || !receipt.product_id || (payload.product_id && receipt.product_id !== payload.product_id)
+            const receipt = await write({ ...payload, id, daily: true })
+            if (!receipt?.id || !receipt.product_id || (payload.product_id && receipt.product_id !== payload.product_id)
               || receipt.store_id !== payload.store_id || receipt.price_yen !== payload.price_yen
               || receipt.is_member_price !== payload.is_member_price) {
               throw new Error("数据库未返回匹配的报价回执，请重试。")
             }
+            confirmedId = receipt.id
           }
-          successes.set(row.id, id)
+          successes.set(row.id, confirmedId)
         } catch (error) { errors.set(row.id, describeError(error)) }
       }
     }
