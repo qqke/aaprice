@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react"
 import { Moon, ScanLine, Search, ShieldCheck, Sun, UserRound } from "lucide-react"
-import { MotionConfig } from "motion/react"
 
 import BrandLink from "@/components/BrandLink"
 import { Button } from "@/components/ui/button"
@@ -61,7 +60,6 @@ export function AppLoading({ label = "正在加载" }) {
 
 export default function AppShell({ children, eyebrow, title, description, session, profile, actions }) {
   return (
-    <MotionConfig reducedMotion="user">
       <div className="app-frame min-h-[100dvh] bg-background text-foreground">
       <SiteHeader session={session} isAdmin={profile?.role === "admin"} />
       <main id="main-content" tabIndex={-1}>
@@ -80,6 +78,5 @@ export default function AppShell({ children, eyebrow, title, description, sessio
         {children}
       </main>
       </div>
-    </MotionConfig>
   )
 }

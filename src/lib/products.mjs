@@ -184,26 +184,26 @@ export function isOnlineStore(store = {}) {
 }
 
 export function distanceKm(lat1, lng1, lat2, lng2) {
-  const toRad = (value) => value * Math.PI / 180
-  const dLat = toRad(lat2 - lat1)
-  const dLng = toRad(lng2 - lng1)
+  if (![lat1, lng1, lat2, lng2].every(Number.isFinite)) return Infinity
+  const toRad = Math.PI / 180
+  const dLat = (lat2 - lat1) * toRad
+  const dLng = (lng2 - lng1) * toRad
   const a = Math.sin(dLat / 2) ** 2
-    + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2
+    + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLng / 2) ** 2
   return 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, a)))
 }
 
+// Single-pass O(M) min/max/bestOffer without array allocations.
 export function getPriceStats(product) {
-  const prices = product.offers.map(({ price }) => price)
-  if (!prices.length) return { min: null, max: null, saving: null, bestOffer: null, storeCount: 0 }
-  const min = Math.min(...prices)
-  const max = Math.max(...prices)
-  return {
-    min,
-    max,
-    saving: max - min,
-    bestOffer: product.offers.find(({ price }) => price === min),
-    storeCount: product.offers.length,
+  const offers = product?.offers
+  if (!offers?.length) return { min: null, max: null, saving: null, bestOffer: null, storeCount: 0 }
+  let min = Infinity, max = -Infinity, bestOffer = null
+  for (const item of offers) {
+    const p = item.price
+    if (p < min) { min = p; bestOffer = item }
+    if (p > max) max = p
   }
+  return { min, max, saving: max - min, bestOffer, storeCount: offers.length }
 }
 
 export function getCatalogPrice(product) {
@@ -214,31 +214,52 @@ export function getCatalogPrice(product) {
 }
 
 export function getBasketSummary(items = []) {
-  return items.reduce((summary, product) => {
+  let pricedCount = 0, minimumTotal = 0, visibleSaving = 0
+  for (const product of items) {
     const stats = getPriceStats(product)
-    if (stats.min === null) return summary
-    return {
-      ...summary,
-      pricedCount: summary.pricedCount + 1,
-      minimumTotal: summary.minimumTotal + stats.min,
-      visibleSaving: summary.visibleSaving + stats.saving,
-    }
-  }, { totalCount: items.length, pricedCount: 0, minimumTotal: 0, visibleSaving: 0 })
+    if (stats.min === null) continue
+    pricedCount++
+    minimumTotal += stats.min
+    visibleSaving += stats.saving
+  }
+  return { totalCount: items.length, pricedCount, minimumTotal, visibleSaving }
 }
 
+// O(K * M) store intersection using Map instead of O(S * K * M) nested .find() scans.
 export function getBestSingleStoreBasket(items = []) {
   if (!items.length || items.some(({ offers }) => !offers.length)) return null
   const minimumTotal = getBasketSummary(items).minimumTotal
-  return items[0].offers
-    .filter((store) => !isOnlineStore(store))
-    .map((store) => {
-      const offers = items.map((product) => product.offers.find(({ id }) => id === store.id))
-      if (offers.some((offer) => !offer)) return null
-      const total = offers.reduce((sum, { price }) => sum + price, 0)
-      return { id: store.id, name: store.name, address: store.address, lat: store.lat, lng: store.lng, total, premium: total - minimumTotal, includesMemberPrice: offers.some(({ member }) => member) }
+  const candidates = new Map()
+  for (const store of items[0].offers) {
+    if (isOnlineStore(store) || candidates.has(store.id)) continue
+    candidates.set(store.id, {
+      id: store.id, name: store.name, address: store.address, lat: store.lat, lng: store.lng,
+      total: store.price, includesMemberPrice: Boolean(store.member), matched: 1,
     })
-    .filter(Boolean)
-    .toSorted((a, b) => a.total - b.total)[0] || null
+  }
+  for (let i = 1; i < items.length && candidates.size; i++) {
+    const seenThisProduct = new Set()
+    for (const offerItem of items[i].offers) {
+      const entry = candidates.get(offerItem.id)
+      if (!entry || seenThisProduct.has(offerItem.id)) continue
+      seenThisProduct.add(offerItem.id)
+      entry.total += offerItem.price
+      if (offerItem.member) entry.includesMemberPrice = true
+      entry.matched++
+    }
+    for (const [id, entry] of candidates) {
+      if (entry.matched !== i + 1) candidates.delete(id)
+    }
+  }
+  let best = null
+  for (const entry of candidates.values()) {
+    if (!best || entry.total < best.total) best = entry
+  }
+  if (!best) return null
+  return {
+    id: best.id, name: best.name, address: best.address, lat: best.lat, lng: best.lng,
+    total: best.total, premium: best.total - minimumTotal, includesMemberPrice: best.includesMemberPrice,
+  }
 }
 
 export function getMapUrl(place = {}) {
@@ -283,52 +304,65 @@ export function getCompareSelectionFromSearch(search = "") {
   return sanitizeCompareSelection(value ? value.split(",") : [])
 }
 
+// Single O(M) linear min-scan with zero array allocations.
 export function getClosestOffer(product, location) {
-  if (!location || !product.offers.length) return null
-  return product.offers
-    .filter((item) => !isOnlineStore(item) && Number.isFinite(item.lat) && Number.isFinite(item.lng))
-    .map((item) => ({ ...item, distance: distanceKm(location.lat, location.lng, item.lat, item.lng) }))
-    .toSorted((a, b) => a.distance - b.distance)[0] || null
+  if (!location || !Number.isFinite(location.lat) || !Number.isFinite(location.lng) || !product?.offers?.length) return null
+  let best = null, bestDistance = Infinity
+  for (const item of product.offers) {
+    if (isOnlineStore(item) || !Number.isFinite(item.lat) || !Number.isFinite(item.lng)) continue
+    const distance = distanceKm(location.lat, location.lng, item.lat, item.lng)
+    if (distance < bestDistance) {
+      bestDistance = distance
+      best = item
+    }
+  }
+  return best ? { ...best, distance: bestDistance } : null
 }
 
 export const getUnitPrice = (product) => {
   const price = getPriceStats(product).min
-  return price === null ? null : price / product.amount
+  return price === null || !Number.isFinite(product.amount) || product.amount <= 0 ? null : price / product.amount
 }
 
+// Schwartzian transform: compute sort keys once O(N) instead of O(N log N) inside comparator.
 export function filterProducts(items, { query = "", segment = "全部", brand = "", maxPrice = MAX_PRICE, sort = "score", location = null } = {}) {
   const needle = query.trim().normalize("NFKC").toLocaleLowerCase("ja-JP")
   const janNeedle = cleanJanCode(query)
-  const filtered = items.filter((product) => {
-    const text = [product.name, product.maker, product.category, product.barcode, product.pack, product.active, product.target, ...product.tags]
-      .join(" ")
-      .normalize("NFKC")
-      .toLocaleLowerCase("ja-JP")
-    const matchesQuery = !needle || text.includes(needle) || (janNeedle.length >= 4 && product.barcode.includes(janNeedle))
-    return matchesQuery
-      && (segment === "全部" || product.category === segment || getCatalogCategory(product) === segment)
-      && (!brand || product.maker === brand)
-      && (getCatalogPrice(product) === null || getCatalogPrice(product) <= maxPrice)
-  })
+  const decorated = []
 
-  return filtered.toSorted((a, b) => {
-    if (sort === "price") return (getCatalogPrice(a) ?? Infinity) - (getCatalogPrice(b) ?? Infinity)
-    if (sort === "unit") return (getUnitPrice(a) ?? Infinity) - (getUnitPrice(b) ?? Infinity)
-    if (sort === "saving") return (getPriceStats(b).saving ?? -1) - (getPriceStats(a).saving ?? -1)
-    if (sort === "distance" && location) {
-      return (getClosestOffer(a, location)?.distance ?? Infinity) - (getClosestOffer(b, location)?.distance ?? Infinity)
+  for (const product of items) {
+    if (segment !== "全部" && product.category !== segment && getCatalogCategory(product) !== segment) continue
+    if (brand && product.maker !== brand) continue
+    const catalogPrice = getCatalogPrice(product)
+    if (catalogPrice !== null && catalogPrice > maxPrice) continue
+    if (needle) {
+      const text = [product.name, product.maker, product.category, product.barcode, product.pack, product.active, product.target, ...product.tags]
+        .join(" ")
+        .normalize("NFKC")
+        .toLocaleLowerCase("ja-JP")
+      if (!text.includes(needle) && !(janNeedle.length >= 4 && product.barcode.includes(janNeedle))) continue
     }
-    return b.score - a.score
-  })
+
+    let key = 0
+    if (sort === "price") key = catalogPrice ?? Infinity
+    else if (sort === "unit") key = getUnitPrice(product) ?? Infinity
+    else if (sort === "saving") key = -(getPriceStats(product).saving ?? -1)
+    else if (sort === "distance" && location) key = getClosestOffer(product, location)?.distance ?? Infinity
+    else key = -product.score
+
+    decorated.push({ product, key })
+  }
+
+  decorated.sort((a, b) => a.key - b.key)
+  return decorated.map(({ product }) => product)
 }
+
+const jpyFormatter = new Intl.NumberFormat("ja-JP", { style: "currency", currency: "JPY", maximumFractionDigits: 0 })
+const jpyUnitFormatter = new Intl.NumberFormat("ja-JP", { style: "currency", currency: "JPY", maximumFractionDigits: 1 })
 
 export function formatPrice(value) {
   if (value === null || value === undefined) return "待查询"
-  return new Intl.NumberFormat("ja-JP", {
-    style: "currency",
-    currency: "JPY",
-    maximumFractionDigits: 0,
-  }).format(value)
+  return jpyFormatter.format(value)
 }
 
 export function getPriceFreshness(value, now = Date.now()) {
@@ -343,7 +377,7 @@ export function getPriceFreshness(value, now = Date.now()) {
 
 export function formatUnitPrice(product) {
   const price = getUnitPrice(product)
-  return price === null ? "待查询" : `${new Intl.NumberFormat("ja-JP", { style: "currency", currency: "JPY", maximumFractionDigits: 1 }).format(price)}/${product.unit}`
+  return price === null ? "待查询" : `${jpyUnitFormatter.format(price)}/${product.unit}`
 }
 
 export const formatDistance = (value) => value < 1 ? `${Math.round(value * 1000)}m` : `${value.toFixed(1)}km`

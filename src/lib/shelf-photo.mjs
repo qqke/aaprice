@@ -2,13 +2,15 @@ import { printedJanCandidates, matchesPrintedBars } from "./printed-jan.mjs"
 import { readAdjacentShelfPrice } from "./shelf-stacked-price.mjs"
 import { recognizeShelfPrice } from "./admin-shelf-ocr.mjs"
 import { makeShelfPriceImage } from "./admin-shelf-scan.mjs"
+import { logDiagnostic } from "./logger.mjs"
 
 // Horizontal JAN symbols have repeated vertical edges across several adjacent scanlines.
 function findPhotoBarcodes(canvas) {
   const { width, height } = canvas
+  if (width < 48 || height < 12) return []
   const pixels = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data
   const gray = new Uint8Array(width * height)
-  for (let i = 0; i < gray.length; i++) gray[i] = (pixels[i*4] + 2*pixels[i*4+1] + pixels[i*4+2]) >> 2
+  for (let i = 0, p = 0; i < gray.length; i++, p += 4) gray[i] = (pixels[p] + 2 * pixels[p + 1] + pixels[p + 2]) >> 2
   const blocks = []
   const step = 8, strip = 5
   for (let y = 1; y + strip < height; y += strip) {
@@ -20,10 +22,10 @@ function findPhotoBarcodes(canvas) {
       for (let x = left + 1; x < end; x++) {
         const value = gray[mid + x]
         if (rising) {
-          high = Math.max(high, value)
+          if (value > high) high = value
           if (value < high - 14) { peaks++; low = value; rising = false }
         } else {
-          low = Math.min(low, value)
+          if (value < low) low = value
           if (value > low + 14) { high = value; rising = true }
         }
       }
@@ -39,9 +41,11 @@ function findPhotoBarcodes(canvas) {
     for (let x = 1; x + step < width; x += step) {
       let across = 0, down = 0
       for (let yy = y; yy < y + strip; yy++) {
-        for (let i = yy * width + x; i < yy * width + x + step; i++) {
-          across += Math.abs(gray[i+1] - gray[i-1])
-          down += Math.abs(gray[i+width] - gray[i-width])
+        const row = yy * width + x
+        for (let dx = 0; dx < step; dx++) {
+          const i = row + dx
+          across += Math.abs(gray[i + 1] - gray[i - 1])
+          down += Math.abs(gray[i + width] - gray[i - width])
         }
       }
       if (across > Math.max(9 * strip * step, down * 1.8)) {
@@ -59,16 +63,16 @@ function findPhotoBarcodes(canvas) {
   const distinct = []
   for (const region of regions) {
     const overlaps = distinct.some(b => {
-      const width = Math.min(b.right - b.left, region.right - region.left)
+      const w = Math.min(b.right - b.left, region.right - region.left)
       const overlap = Math.min(b.right, region.right) - Math.max(b.left, region.left)
       const verticalGap = Math.max(b.top, region.top) - Math.min(b.bottom, region.bottom)
-      return overlap > .55 * width && verticalGap < .1 * (region.right - region.left)
+      return overlap > .55 * w && verticalGap < .1 * (region.right - region.left)
     })
     if (overlaps) continue
     distinct.push(region)
     if (distinct.length === 24) break
   }
-  return distinct.sort((a,b) => Math.abs(a.top-b.top) < Math.min(a.right-a.left,b.right-b.left)*.4 ? a.left-b.left : a.top-b.top)
+  return distinct.sort((a, b) => Math.abs(a.top - b.top) < Math.min(a.right - a.left, b.right - b.left) * .4 ? a.left - b.left : a.top - b.top)
 }
 
 function photoCrop(source, left, top, width, height, scale = 1) {
@@ -82,25 +86,37 @@ function photoCrop(source, left, top, width, height, scale = 1) {
   return canvas
 }
 
+// Fast 1-channel unsharp mask on green channel using clamped row tables (no inner-loop Math.max/min).
 function sharpenDigits(canvas) {
+  const { width, height } = canvas
+  if (width < 1 || height < 1) return
   const ctx = canvas.getContext("2d", { willReadFrequently: true })
-  const { width, height } = canvas, image = ctx.getImageData(0,0,width,height)
-  const data = image.data, original = data.slice()
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    let sum = 0
-    for (const dy of [-4,0,4]) for (const dx of [-4,0,4]) {
-      const yy = Math.max(0, Math.min(height-1, y+dy)), xx = Math.max(0, Math.min(width-1, x+dx))
-      sum += original[(yy*width+xx)*4+1]
+  const image = ctx.getImageData(0, 0, width, height)
+  const data = image.data
+  const green = new Uint8Array(width * height)
+  for (let i = 0, p = 1; i < green.length; i++, p += 4) green[i] = data[p]
+  const rowClamp = (r) => (r < 0 ? 0 : r >= height ? height - 1 : r) * width
+  const colClamp = new Int32Array(width + 8)
+  for (let i = 0; i < colClamp.length; i++) colClamp[i] = Math.max(0, Math.min(width - 1, i - 4))
+  for (let y = 0; y < height; y++) {
+    const r0 = rowClamp(y - 4), r1 = y * width, r2 = rowClamp(y + 4)
+    for (let x = 0; x < width; x++) {
+      const c0 = colClamp[x], c1 = x, c2 = colClamp[x + 8]
+      const sum = green[r0 + c0] + green[r0 + c1] + green[r0 + c2]
+        + green[r1 + c0] + green[r1 + c1] + green[r1 + c2]
+        + green[r2 + c0] + green[r2 + c1] + green[r2 + c2]
+      const v = green[r1 + x]
+      const out = 128 + (v - 133) * 2 + (v - sum / 9) * 4
+      const p = (r1 + x) * 4
+      data[p] = data[p + 1] = data[p + 2] = out
     }
-    const i = (y*width+x)*4, v = original[i+1]
-    data[i] = data[i+1] = data[i+2] = 128 + (v-133)*2 + (v-sum/9)*4
   }
-  ctx.putImageData(image,0,0)
+  ctx.putImageData(image, 0, 0)
 }
 
 async function readPhotoCode(source, box, read, getWorker) {
-  const w = box.right-box.left, y = (box.top+box.bottom)/2
-  const bars = photoCrop(source, box.left-w*.08, y-w*.13, w*1.16, w*.26, Math.min(3,900/w))
+  const w = box.right - box.left, y = (box.top + box.bottom) / 2
+  const bars = photoCrop(source, box.left - w * .08, y - w * .13, w * 1.16, w * .26, Math.min(3, 900 / w))
   try {
     const result = await read(bars)
     if (result.code) return result.code
@@ -109,7 +125,7 @@ async function readPhotoCode(source, box, read, getWorker) {
 
   const worker = await getWorker(), reads = [], checked = new Map()
   for (const [inset, offset, height, sharpen] of [[.10,.012,.13,false],[.10,.025,.12,true],[.02,-.01,.17,false]]) {
-    const digits = photoCrop(source, box.left+w*inset, box.bottom+w*offset, w*(1-2*inset), w*height, Math.min(4,960/w))
+    const digits = photoCrop(source, box.left + w * inset, box.bottom + w * offset, w * (1 - 2 * inset), w * height, Math.min(4, 960 / w))
     try {
       if (sharpen) sharpenDigits(digits)
       const result = await worker.recognize(digits, { tessedit_pageseg_mode: "7" })
@@ -126,6 +142,7 @@ async function readPhotoCode(source, box, read, getWorker) {
 }
 
 export async function readShelfPhoto(source, read, getWorker, onProgress = () => {}, onEntry = () => {}) {
+  if (!source?.width || !source?.height) return { entries: [], ocrFailed: false, unreadRegions: 0 }
   const boxes = findPhotoBarcodes(source)
   const entries = []
   const frame = makeShelfPriceImage(source)
@@ -135,19 +152,23 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
   try {
     for (const [index, box] of boxes.entries()) {
       onProgress(index + 1, boxes.length)
-      const barcode = { x: box.left/source.width, y: (box.top+box.bottom)/(2*source.height), width: (box.right-box.left)/source.width }
-      const next = boxes.filter(b => b.left >= box.right && Math.max(b.top,box.top) < Math.min(b.bottom,box.bottom)).map(b => b.left/source.width)
+      const barcode = { x: box.left / source.width, y: (box.top + box.bottom) / (2 * source.height), width: (box.right - box.left) / source.width }
+      const next = boxes.filter(b => b.left >= box.right && Math.max(b.top, box.top) < Math.min(b.bottom, box.bottom)).map(b => b.left / source.width)
       let code = "", price = ""
       try { code = await readPhotoCode(source, box, read, photoWorker) }
-      catch { ocrFailed = true }
+      catch (error) {
+        ocrFailed = true
+        logDiagnostic("shelf-photo", "warn", "photo_code_read_failed", { index, error })
+      }
       try {
         const worker = await photoWorker()
-        const rightLimit = Math.min(1,...next)
+        const rightLimit = Math.min(1, ...next)
         price = await readAdjacentShelfPrice(worker, frame, barcode, rightLimit)
         if (!price && frame.width < source.width) price = await readAdjacentShelfPrice(worker, source, barcode, rightLimit)
-      } catch { ocrFailed = true }
-      // Ignore unrecognised texture. A verified nearby price can still be
-      // recovered as an editable row when the printed JAN is unreadable.
+      } catch (error) {
+        ocrFailed = true
+        logDiagnostic("shelf-photo", "warn", "adjacent_price_read_failed", { index, error })
+      }
       if (code || price) {
         const entry = { code, price }
         entries.push(entry)
@@ -155,8 +176,6 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
       }
     }
     if (boxes.length <= 1 && (!entries[0]?.code || !entries[0]?.price)) {
-      // A single tag may use a QR, a rotated JAN, or a different price layout.
-      // Keep the whole-label reader for these and never mix two detected codes.
       const single = await read(source)
       const row = entries[0] || { code: "", price: "" }
       const conflict = row.code && single.code && row.code !== single.code
@@ -164,7 +183,10 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
         row.code ||= single.code
         if (!row.price) {
           try { row.price = await recognizeShelfPrice(await photoWorker(), frame, { barcode: single.barcode }) }
-          catch { ocrFailed = true }
+          catch (error) {
+            ocrFailed = true
+            logDiagnostic("shelf-photo", "warn", "single_label_price_failed", { error })
+          }
         }
         if (!entries.length && (row.code || row.price)) entries.push(row)
       }

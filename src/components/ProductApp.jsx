@@ -1,5 +1,4 @@
 import { readLocation, requestLocation } from "@/lib/location.mjs"
-import { motion } from "motion/react"
 import { ArrowLeft, BadgeJapaneseYen, Heart, LoaderCircle, LocateFixed, MapPin, Save, Scale, Store } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
@@ -135,11 +134,13 @@ export default function ProductApp() {
           const offer = rows[0] || null
           setCommercialOffer(offer)
         }).catch(() => {})
-        const activeSession = await getSession()
+        const activeSession = await getSession().catch(() => null)
         if (!active) return
         setSession(activeSession)
         if (activeSession) {
-          setProfile(await fetchCurrentProfile())
+          const currentProfile = await fetchCurrentProfile().catch(() => null)
+          if (!active) return
+          setProfile(currentProfile)
           await loadPrivate(productId, activeSession)
         }
         setPreviewError("")
@@ -233,7 +234,7 @@ export default function ProductApp() {
     setCommercialStatus("正在前往合作商店…")
     try { window.location.assign(await recordCommercialClick(commercialOffer.id, "product")) } catch (error) { setCommercialStatus(friendlyApiError(error)); setCommercialBusy(false) }
   }
-  const commercialSection = commercialOffer && <motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="border-y py-5"><div className="flex items-center justify-between gap-4"><div><p className="text-xs text-muted-foreground">合作链接 · 购买可能为 LOWPRICE 带来收益</p><h2 className="mt-1 font-semibold">楽天市场购买</h2></div><CommercialPurchaseButton offer={commercialOffer} source="product" variant="outline" onClick={openCommercialOffer} disabled={commercialBusy}>{commercialBusy ? <LoaderCircle className="animate-spin" /> : <ArrowLeft className="rotate-180" />}{commercialBusy ? "跳转中" : "合作购买"}</CommercialPurchaseButton></div>{commercialStatus && <p className="mt-3 text-xs text-muted-foreground" role="status">{commercialStatus}</p>}</motion.section>
+  const commercialSection = commercialOffer && <section className="app-enter border-y py-5"><div className="flex items-center justify-between gap-4"><div><p className="text-xs text-muted-foreground">合作链接 · 购买可能为 LOWPRICE 带来收益</p><h2 className="mt-1 font-semibold">楽天市场购买</h2></div><CommercialPurchaseButton offer={commercialOffer} source="product" variant="outline" onClick={openCommercialOffer} disabled={commercialBusy}>{commercialBusy ? <LoaderCircle className="animate-spin" /> : <ArrowLeft className="rotate-180" />}{commercialBusy ? "跳转中" : "合作购买"}</CommercialPurchaseButton></div>{commercialStatus && <p className="mt-3 text-xs text-muted-foreground" role="status">{commercialStatus}</p>}</section>
 
   const favoriteStore = async (storeId) => {
     try {
@@ -289,10 +290,10 @@ export default function ProductApp() {
     <AppShell title={<span className="flex items-center gap-4"><span aria-hidden="true" className="block size-20 shrink-0 overflow-hidden rounded-xl border bg-white lg:hidden"><ProductImage src={product.image} alt={product.name} width="80" height="80" sizes="80px" className="h-full w-full object-contain p-2" /></span><span>{product.name}</span></span>} description={[product.maker, product.pack !== "规格未登记" && product.pack, product.barcode && ("JAN " + product.barcode)].filter(Boolean).join(" / ")} session={session} profile={profile} actions={<div className="flex"><Button asChild variant="ghost"><a href={appPath("/?restore=1#catalog")}><ArrowLeft /> 返回结果</a></Button></div>}>
       <section className="mx-auto grid max-w-[1200px] gap-8 px-4 pb-32 sm:px-6 lg:grid-cols-[0.7fr_1.3fr] lg:px-8 lg:pb-24">
         <div className="order-2 min-w-0 lg:order-1 lg:sticky lg:top-24 lg:self-start">
-          <motion.div initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} className="overflow-hidden rounded-2xl border bg-card">
+          <div className="app-enter overflow-hidden rounded-2xl border bg-card">
             <div className="aspect-[4/3] bg-muted"><ProductImage src={product.image} sizes="(min-width: 1024px) 40vw, 100vw" width="1200" height="900" alt={product.name} fetchPriority="high" decoding="async" className="h-full w-full bg-white object-contain p-4" /></div>
             <div className="p-6"><div className="flex flex-wrap gap-2"><Badge>{product.category}</Badge>{product.pack !== "规格未登记" && <Badge variant="outline">{product.pack}</Badge>}</div>{product.active !== "商品说明未登记" && <p className="mt-5 text-sm leading-relaxed text-muted-foreground">{product.active}</p>}</div>
-          </motion.div>
+          </div>
           {credit && <div className="mt-4 flex items-center justify-between rounded-xl border px-4 py-3 text-sm"><span>价格查询额度</span><span className="font-mono">积分 {credit.balance ?? 0}</span></div>}
         </div>
 

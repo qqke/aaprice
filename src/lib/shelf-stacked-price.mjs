@@ -1,8 +1,10 @@
 import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
+import { findMatchingGrossAmounts, parseYenToken } from "./tax-price.mjs"
 
 // Printed red base price with a smaller black tax-inclusive line underneath.
 // Regions are expressed in the frame passed to OCR, not in screen coordinates.
 function crop(source, x, y, width, height, maxScale = 1) {
+  if (!source?.width || !source?.height || width <= 0 || height <= 0) return
   const left = Math.max(0, Math.floor(x)), top = Math.max(0, Math.floor(y))
   const w = Math.min(source.width, Math.ceil(x + width)) - left
   const h = Math.min(source.height, Math.ceil(y + height)) - top
@@ -34,6 +36,7 @@ function runs(counts, minCount, gap) {
 }
 
 function redPriceBands(source, area) {
+  if (!area || area[2] <= 0 || area[3] <= 0) return []
   const frame = crop(source, ...area, Math.min(1, 520 / area[2]))
   if (!frame) return []
   const { out, left, top, sx, sy } = frame
@@ -58,15 +61,15 @@ function redPriceBands(source, area) {
 }
 
 function numericTokens(text) {
-  return Array.from(text.normalize("NFKC").replace(/(\d)\.(?=\d{3}(?!\d))/g, "$1,").matchAll(/(?<![\d.,])(?:\d{1,3}(?:,\d{3})+|\d{1,6})(?!\d|[.,]\d)/g),
-    m => Number(m[0].replaceAll(",", ""))).filter(n => n > 0 && n <= 100000)
+  return Array.from(
+    String(text || "").normalize("NFKC").replace(/(\d)\.(?=\d{3}(?!\d))/g, "$1,").matchAll(/(?<![\d.,])(?:\d{1,3}(?:,\d{3})+|\d{1,6})(?!\d|[.,]\d)/g),
+    (m) => parseYenToken(m[0]),
+  ).filter(Boolean)
 }
 
 // A lower amount must be independently read and agree with a printed base price.
 export function printedGross(baseText, lowerText) {
-  const bases = numericTokens(baseText)
-  const matches = new Set(numericTokens(lowerText).filter(gross => bases.some(net => net >= 10 && net < gross &&
-    [1.08, 1.1].some(rate => Math.abs(gross - net * rate) < 1))))
+  const matches = new Set(findMatchingGrossAmounts(numericTokens(baseText), numericTokens(lowerText)))
   return matches.size === 1 ? String([...matches][0]) : ""
 }
 
@@ -74,6 +77,7 @@ export function printedGross(baseText, lowerText) {
 // tops of the large digits locate their horizontal extent independently of their value.
 function tallDigitSpan(line) {
   const { width: w, height: h } = line
+  if (w < 4 || h < 4) return
   const pixels = line.getContext("2d").getImageData(0, 0, w, h).data
   const row = new Uint16Array(h)
   const dark = (i) => (pixels[i] * 3 + pixels[i + 1] * 6 + pixels[i + 2]) / 10 < 130
@@ -127,6 +131,7 @@ async function readPricePair(worker, upper, lower) {
 
 async function readBand(worker, source, band) {
   const { x, y, w, h } = band
+  if (h <= 0 || w <= 0) return ""
   const upper = crop(source, x - h * .14, y - h * .12, w + h * .28, h * 1.24, Math.min(4, 56 / h))
   // Allow both left and right aligned gross amounts. Keep the crop within
   // the width of this price block, including the small inset of printed digits.
@@ -166,6 +171,7 @@ async function readBand(worker, source, band) {
 
 function bandsBesideBarcode(source, barcode, rightLimit = 1) {
   const { width, height } = source
+  if (!width || !height || !barcode?.width) return []
   const span = barcode.width * width, end = (barcode.x + barcode.width) * width
   const x = end - span * .08, w = Math.min(span * 1.12, rightLimit * width - x)
   return w > 0 ? redPriceBands(source, [x, barcode.y * height - span * .48, w, span * .92]) : []
@@ -178,6 +184,7 @@ export async function readAdjacentShelfPrice(worker, source, barcode, rightLimit
 
 export async function readStackedShelfPrice(worker, source, barcode) {
   const { width, height } = source
+  if (!width || !height) return { price: "", ambiguous: false }
   if (barcode) {
     const bands = bandsBesideBarcode(source, barcode)
     if (bands.length === 1) {

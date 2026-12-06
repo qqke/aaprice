@@ -2,10 +2,14 @@ import { readStackedShelfPrice } from "./shelf-stacked-price.mjs"
 import { preferredShelfPrice } from "./admin-shelf-scan.mjs"
 import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
 import { appPath } from "./paths.mjs"
-import Tesseract from "tesseract.js/dist/tesseract.esm.min.js"
-import workerPath from "tesseract.js/dist/worker.min.js?url"
+import { logDiagnostic } from "./logger.mjs"
 
 export async function createShelfPriceWorker() {
+  if (typeof window === "undefined") throw new Error("OCR worker can only start in a browser context")
+  const [{ default: Tesseract }, { default: workerPath }] = await Promise.all([
+    import("tesseract.js/dist/tesseract.esm.min.js"),
+    import("tesseract.js/dist/worker.min.js?url"),
+  ])
   let rejectStartup
   const failed = new Promise((_, reject) => { rejectStartup = reject })
   const starting = Tesseract.createWorker("eng", 1, {
@@ -26,6 +30,7 @@ export async function createShelfPriceWorker() {
     })
     return worker
   } catch (error) {
+    logDiagnostic("ocr", "error", "worker_startup_failed", { error })
     if (worker) await worker.terminate()
     else starting.then((lateWorker) => lateWorker.terminate()).catch(() => {})
     throw error
@@ -35,6 +40,7 @@ export async function createShelfPriceWorker() {
 }
 
 export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, barcode } = {}) {
+  if (!worker || !canvas?.width || !canvas?.height) return ""
   if (!priceOnly) {
     const stacked = await readStackedShelfPrice(worker, canvas, barcode)
     if (stacked.price || stacked.ambiguous) return stacked.price
@@ -70,7 +76,7 @@ async function readGeneralPrice(worker, canvas, priceOnly) {
   for (const line of findShelfAmountLines(canvas)) {
     const crop = makeAmountLineImage(canvas, line)
     try {
-      const { data } = await worker.recognize(crop, { tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE })
+      const { data } = await worker.recognize(crop, { tessedit_pageseg_mode: "7" })
       const text = data.text.trim().replace(/[.,]$/, "").replace(/^(\d{1,3}) (\d{3})$/, "$1$2")
       if (!/^(?:\d{1,6}|\d{1,3},\d{3})$/.test(text)) continue
       const value = preferredShelfPrice(text)
@@ -101,10 +107,10 @@ async function readGeneralPrice(worker, canvas, priceOnly) {
     const y = Math.min(canvas.height, line.y + line.height * 0.92)
     const width = Math.min(canvas.width - x, line.width * 1.9)
     const height = Math.min(canvas.height - y, line.height * 1.65)
-    if (height >= 5) {
+    if (height >= 5 && width >= 5) {
       const below = makeAmountLineImage(canvas, { x, y, width, height })
       try {
-        const result = await worker.recognize(below, { tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE })
+        const result = await worker.recognize(below, { tessedit_pageseg_mode: "7" })
         const paired = pair(anchor.value + "\n" + result.data.text)
         if (paired) return paired
       } finally { below.width = below.height = 0 }

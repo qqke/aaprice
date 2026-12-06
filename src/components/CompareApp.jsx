@@ -183,6 +183,7 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
   const summary = getBasketSummary(selectedProducts)
   const singleStore = getBestSingleStoreBasket(selectedProducts)
   const visibleRows = comparisonRows.filter(([, value]) => selectedProducts.some((product) => value(product)))
+  const commercialByProduct = useMemo(() => new Map(commercialOffers.map((offer) => [String(offer.product_id), offer])), [commercialOffers])
 
   const shareList = async () => {
     const url = new URL(appPath("/"), window.location.origin)
@@ -212,7 +213,7 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
   }
 
   const productActions = (product) => {
-    const commercialOffer = commercialOffers.find((offer) => String(offer.product_id) === String(product.id))
+    const commercialOffer = commercialByProduct.get(String(product.id))
     return <><div className="mt-3 flex flex-wrap gap-2">
       {!product.offers.length && supabaseConfigured && <Button variant="outline" size="sm" onClick={() => onLoadPrices(product.id)} disabled={priceLoading[product.id]}>{priceLoading[product.id] && <LoaderCircle className="animate-spin" />}{priceLoading[product.id] ? "查询中" : !session ? "登录查价" : priceChecked[product.id] ? "重新查询" : "查询报价"}</Button>}
       {commercialOffer && <CommercialPurchaseButton offer={commercialOffer} source="compare" variant="ghost" size="sm" onClick={() => openCommercial(commercialOffer)}>合作购买</CommercialPurchaseButton>}
@@ -290,6 +291,8 @@ export default function CompareApp({ initialScan = false }) {
   const [priceLoading, setPriceLoading] = useState({})
   const [priceChecked, setPriceChecked] = useState({})
   const [priceErrors, setPriceErrors] = useState({})
+  const priceRequestRef = useRef(new Map())
+  const commercialBusyRef = useRef(false)
   const [commercialOffers, setCommercialOffers] = useState([])
   const [location, setLocation] = useState(null)
   const [locationStatus, setLocationStatus] = useState("idle")
@@ -498,11 +501,15 @@ export default function CompareApp({ initialScan = false }) {
   }, [hasCatalogPrices, catalogLoading, catalogError])
 
   const filtered = useMemo(() => filterProducts(catalog, { query: supabaseConfigured ? "" : query, segment, brand, maxPrice: budget === MAX_PRICE ? Infinity : budget, sort, location }), [catalog, query, segment, brand, budget, sort, location])
-  const selectedProducts = selected.map((id) => {
-    const current = catalog.find((product) => product.id === id)
-    const saved = savedProducts.find((product) => product.id === id)
-    return saved?.offers.length ? saved : current || saved
-  }).filter(Boolean)
+  const selectedProducts = useMemo(() => {
+    const catalogById = new Map(catalog.map((product) => [product.id, product]))
+    const savedById = new Map(savedProducts.map((product) => [product.id, product]))
+    return selected.map((id) => {
+      const current = catalogById.get(id)
+      const saved = savedById.get(id)
+      return saved?.offers.length ? saved : current || saved
+    }).filter(Boolean)
+  }, [selected, catalog, savedProducts])
   const sortLabels = { price: "最低价优先", unit: "单位价优先", saving: "差价最大", distance: "离我最近" }
   const activeFilters = [
     segment !== "全部" && { key: "category", label: segment, clear: () => setSegment("全部") },
@@ -533,10 +540,13 @@ export default function CompareApp({ initialScan = false }) {
       setAuthOpen(true)
       return
     }
+    const epoch = (priceRequestRef.current.get(id) || 0) + 1
+    priceRequestRef.current.set(id, epoch)
     setPriceLoading((value) => ({ ...value, [id]: true }))
     setPriceErrors((value) => ({ ...value, [id]: "" }))
     try {
       const rows = await fetchPricesForProduct(id, { token: accessToken, lat: location?.lat, lng: location?.lng })
+      if (priceRequestRef.current.get(id) !== epoch) return
       const offers = offersFromPriceRows(rows)
       void recordTelemetryEvent(offers.length ? "price_query_succeeded" : "price_query_empty", { product_id: id, offer_count: offers.length, has_location: Boolean(location) }).catch(() => {})
       if (selected.length > 1 && selected.every((productId) => productId === id || priceChecked[productId])) {
@@ -552,14 +562,21 @@ export default function CompareApp({ initialScan = false }) {
       } catch {}
       setPriceChecked((value) => ({ ...value, [id]: true }))
     } catch (error) {
-      setPriceErrors((value) => ({ ...value, [id]: friendlyApiError(error) }))
+      if (priceRequestRef.current.get(id) === epoch) setPriceErrors((value) => ({ ...value, [id]: friendlyApiError(error) }))
     } finally {
-      setPriceLoading((value) => ({ ...value, [id]: false }))
+      if (priceRequestRef.current.get(id) === epoch) setPriceLoading((value) => ({ ...value, [id]: false }))
     }
   }
 
   const openCommercialOffer = async (offer) => {
-    window.location.assign(await recordCommercialClick(offer.id, "compare"))
+    if (commercialBusyRef.current) return
+    commercialBusyRef.current = true
+    try {
+      window.location.assign(await recordCommercialClick(offer.id, "compare"))
+    } catch (error) {
+      commercialBusyRef.current = false
+      throw error
+    }
   }
 
   const handleSignedIn = async (nextSession) => {

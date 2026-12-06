@@ -1,4 +1,5 @@
 import { barcodeForms, catalogGtin } from "./gtin.mjs"
+import { logDiagnostic } from "./logger.mjs"
 import { authRedirectUrl } from "./paths.mjs"
 
 const runtimeConfig = globalThis.__APriceConfig || {}
@@ -10,6 +11,19 @@ export const turnstileEnabled = Boolean(turnstileSiteKey && String(import.meta.e
 export const supabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY)
 
 let clientPromise
+
+export class ApiError extends Error {
+  constructor(message, { status = 0, code = "", endpoint = "", method = "GET", durationMs = 0, hint = "", cause } = {}) {
+    super(message, cause ? { cause } : undefined)
+    this.name = "ApiError"
+    this.status = status
+    this.code = code
+    this.endpoint = endpoint
+    this.method = method
+    this.durationMs = durationMs
+    this.hint = hint
+  }
+}
 
 function ensureConfigured() {
   if (!supabaseConfigured) throw new Error("尚未配置 Supabase 环境变量")
@@ -32,29 +46,100 @@ function buildUrl(path, query = {}) {
   return url
 }
 
+function quoteInList(values) {
+  return values.map((id) => `"${id.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",")
+}
+
+function boundedInt(value, fallback, max = 500, min = 1) {
+  return Math.max(min, Math.min(Math.trunc(Number(value)) || fallback, max))
+}
+
 async function request(path, { method = "GET", query, body, token, prefer, signal } = {}) {
-  const response = await fetch(buildUrl(path, query), {
-    method,
-    signal: signal || AbortSignal.timeout(15000),
-    headers: {
-      apikey: SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${token || SUPABASE_ANON_KEY}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      ...(prefer ? { Prefer: prefer } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  })
-  const text = await response.text()
-  if (!response.ok) {
-    const message = text || `Supabase request failed with ${response.status}`
+  const url = buildUrl(path, query)
+  const canRetry = method === "GET"
+  const startedAt = performance.now()
+  let lastError
+
+  for (let attempt = 0; attempt < (canRetry ? 2 : 1); attempt++) {
+    if (attempt > 0) {
+      if (signal?.aborted) break
+      await new Promise((resolve) => setTimeout(resolve, 120 + Math.floor(Math.random() * 80)))
+      if (signal?.aborted) break
+    }
+    let response
+    try {
+      response = await fetch(url, {
+        method,
+        signal: signal || AbortSignal.timeout(15000),
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${token || SUPABASE_ANON_KEY}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          ...(prefer ? { Prefer: prefer } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      })
+    } catch (error) {
+      const durationMs = Math.round(performance.now() - startedAt)
+      lastError = new ApiError(error?.message || "Network request failed", {
+        endpoint: path,
+        method,
+        durationMs,
+        hint: "network_or_timeout",
+        cause: error,
+      })
+      if (error?.name === "TimeoutError" || error?.name === "AbortError") lastError.name = error.name
+      if (canRetry && attempt === 0 && error?.name !== "AbortError") continue
+      logDiagnostic("api", "error", "request_network_failed", { endpoint: path, method, durationMs, error: lastError })
+      throw lastError
+    }
+
+    const durationMs = Math.round(performance.now() - startedAt)
+    const text = await response.text()
     let parsed
-    try { parsed = JSON.parse(text) } catch {}
-    const error = new Error(parsed?.message || parsed?.error_description || parsed?.details || message)
-    error.code = parsed?.code
-    throw error
+    if (text) {
+      try { parsed = JSON.parse(text) } catch { parsed = undefined }
+    }
+
+    if (!response.ok) {
+      if (canRetry && attempt === 0 && [502, 503, 504].includes(response.status)) continue
+      const looksHtml = typeof text === "string" && /^\s*</.test(text)
+      const message = parsed?.message || parsed?.error_description || parsed?.details
+        || (looksHtml ? `Upstream gateway returned HTML (${response.status})` : text)
+        || `Supabase request failed with ${response.status}`
+      const error = new ApiError(message, {
+        status: response.status,
+        code: parsed?.code || "",
+        endpoint: path,
+        method,
+        durationMs,
+        hint: parsed?.hint || "",
+      })
+      logDiagnostic("api", response.status >= 500 ? "error" : "warn", "request_http_error", {
+        endpoint: path,
+        method,
+        status: response.status,
+        code: error.code,
+        durationMs,
+      })
+      throw error
+    }
+
+    if (text && parsed === undefined) {
+      const error = new ApiError(`Invalid JSON response from ${path} (${response.status})`, {
+        status: response.status,
+        endpoint: path,
+        method,
+        durationMs,
+        hint: /^\s*</.test(text) ? "unexpected_html_payload" : "malformed_json",
+      })
+      logDiagnostic("api", "error", "request_invalid_json", { endpoint: path, method, status: response.status, durationMs })
+      throw error
+    }
+    return text ? parsed : null
   }
-  return text ? JSON.parse(text) : null
+  throw lastError
 }
 
 const rpc = (name, body = {}, token = "") => request(`rpc/${name}`, { method: "POST", body, token, prefer: "return=representation" })
@@ -147,27 +232,31 @@ function selectBarcodeMatch(barcode, rows) {
 // The caller supplies at most 64 distinct shelf rows per lookup. Group padded
 // equivalents together, preserving exact-match precedence for legacy catalog rows.
 export async function fetchShelfProducts(codes) {
-  const forms = [...new Set(codes.flatMap(barcodeForms))]
+  if (!Array.isArray(codes)) throw new TypeError("fetchShelfProducts expects an array of barcode strings")
+  const validCodes = codes.filter((code) => catalogGtin(String(code || "")))
+  const forms = [...new Set(validCodes.flatMap((code) => barcodeForms(String(code))))]
   const grouped = new Map()
   const limit = 256
-  for (let offset = 0; forms.length; offset += limit) {
-    const page = await request("products", { query: { select: "id,name,barcode", barcode: `in.(${forms.join(",")})`, order: "id", limit, offset } })
+  for (let offset = 0; forms.length && offset < forms.length; offset += limit) {
+    const slice = forms.slice(offset, offset + limit)
+    const page = await request("products", { query: { select: "id,name,barcode", barcode: `in.(${slice.join(",")})`, order: "id", limit, offset: 0 } })
     for (const product of page) {
       const key = catalogGtin(product.barcode)
       if (!grouped.has(key)) grouped.set(key, [])
       grouped.get(key).push(product)
     }
-    if (page.length < limit) break
   }
   return new Map(codes.map(code => {
-    try { return [code, { product: selectBarcodeMatch(code, grouped.get(catalogGtin(code))) }] }
+    const gtin = catalogGtin(String(code || ""))
+    if (!gtin) return [code, { product: null }]
+    try { return [code, { product: selectBarcodeMatch(code, grouped.get(gtin)) }] }
     catch (error) { return [code, { error: error.message }] }
   }))
 }
 
 export async function registerScannedProduct(barcode) {
-  const session = await requireSession()
   if (!/^\d{8}$|^\d{12,14}$/.test(String(barcode))) throw new Error("请提供有效的商品条码")
+  const session = await requireSession()
   return rpc("register_scanned_product", { payload: { barcode: String(barcode) } }, session.access_token)
 }
 
@@ -178,10 +267,10 @@ export async function fetchProductById(id, { signal } = {}) {
 }
 
 export async function fetchProductsByIds(ids = []) {
+  if (!Array.isArray(ids)) throw new TypeError("fetchProductsByIds expects an array of IDs")
   const values = [...new Set(ids.map((id) => String(id || "").trim()).filter(Boolean))].slice(0, 500)
   if (!values.length) return []
-  const quoted = values.map((id) => `"${id.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",")
-  return request("products", { query: { select: "*", id: `in.(${quoted})`, limit: values.length } })
+  return request("products", { query: { select: "*", id: `in.(${quoteInList(values)})`, limit: values.length } })
 }
 
 export async function searchStores(term = "", limit = 100, offset = 0, { location, physicalOnly = false } = {}) {
@@ -204,15 +293,21 @@ export async function fetchStoresByIds(ids = []) {
 }
 
 export async function fetchPricesForProduct(productId, { token, lat, lng, limit = 120 } = {}) {
+  if (!String(productId || "").trim()) throw new TypeError("fetchPricesForProduct requires a non-empty productId")
   if (!token) throw new Error("请先登录后再查询门店价格")
+  const hasLat = lat !== undefined && lat !== null
+  const hasLng = lng !== undefined && lng !== null
+  if (hasLat !== hasLng || (hasLat && (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lng) || Math.abs(lng) > 180))) {
+    throw new RangeError("fetchPricesForProduct received invalid lat/lng coordinates")
+  }
   const rows = await request("rpc/fetch_product_prices", {
     method: "POST",
     token,
     body: {
       payload: {
         product_id: productId,
-        limit,
-        ...(Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : {}),
+        limit: boundedInt(limit, 120, 500),
+        ...(hasLat ? { lat, lng } : {}),
       },
     },
   })
@@ -232,6 +327,7 @@ export async function fetchPublicPricePreview(productId) {
 }
 
 export async function fetchPublicCatalogPricePreviews(productIds = []) {
+  if (!Array.isArray(productIds)) throw new TypeError("fetchPublicCatalogPricePreviews expects an array of productIds")
   const ids = [...new Set(productIds.map(String).filter(Boolean))].slice(0, 100)
   if (!ids.length) return {}
   const rows = await rpc("fetch_public_catalog_price_previews", { payload: { product_ids: ids } })
@@ -250,6 +346,7 @@ export async function recordTelemetryEvent(eventName, properties = {}) {
 
 export async function fetchCommercialOffers(productIds = []) {
   if (!supabaseConfigured) return []
+  if (!Array.isArray(productIds)) throw new TypeError("fetchCommercialOffers expects an array of productIds")
   const result = await rpc("fetch_commercial_offers", { payload: { product_ids: productIds.map(String).filter(Boolean).slice(0, 100) } })
   return Array.isArray(result) ? result : []
 }
@@ -345,6 +442,7 @@ export async function deleteAccount() {
   const session = await requireSession()
   const response = await fetch(`${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/delete-account`, {
     method: "POST",
+    signal: AbortSignal.timeout(15000),
     headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ confirmation: "DELETE" }),
   })
@@ -360,7 +458,7 @@ async function userPage(table, select, userId, { limit, offset }, defaultLimit, 
     token: session.access_token,
     query: {
       select, user_id: `eq.${userId || session.user.id}`, order: "created_at.desc,id.desc",
-      limit: Math.max(1, Math.min(Math.trunc(Number(limit)) || defaultLimit, maxLimit)),
+      limit: boundedInt(limit, defaultLimit, maxLimit),
       offset: Math.max(0, Math.trunc(Number(offset)) || 0),
     },
   })
@@ -370,16 +468,16 @@ export const fetchPersonalLogs = (userId, options = {}) =>
   userPage("user_price_logs", "*,products:product_id(*),stores:store_id(*)", userId, options, 200)
 
 export async function savePersonalLog(entry) {
-  const session = await requireSession()
   const price = Number(entry?.price_yen)
-  if (!entry?.product_id || !Number.isInteger(price) || price <= 0) throw new Error("请选择商品并输入有效的日元价格")
+  if (!entry?.product_id || !Number.isSafeInteger(price) || price <= 0 || price > 2_147_483_647) throw new Error("请选择商品并输入有效的日元价格")
+  const session = await requireSession()
   return insert("user_price_logs", { ...entry, price_yen: price, user_id: session.user.id }, session.access_token)
 }
 
 export async function submitStorePrice(entry) {
-  const session = await requireSession()
   const price = Number(entry?.price_yen)
-  if (!entry?.product_id || !entry?.store_id || !Number.isInteger(price) || price <= 0) throw new Error("请选择商品和门店并输入有效价格")
+  if (!entry?.product_id || !entry?.store_id || !Number.isSafeInteger(price) || price <= 0 || price > 2_147_483_647) throw new Error("请选择商品和门店并输入有效价格")
+  const session = await requireSession()
   return rpc("submit_store_price", { payload: { ...entry, price_yen: price } }, session.access_token)
 }
 
@@ -394,6 +492,9 @@ export const fetchMyPriceAlerts = async () => rows(await userRpc("fetch_my_price
 export const upsertPriceAlert = (payload) => userRpc("upsert_price_alert", { payload })
 
 export async function toggleFavorite(entityType, entityId) {
+  if (!["product", "store"].includes(entityType) || !String(entityId || "").trim()) {
+    throw new TypeError("toggleFavorite requires entityType ('product' | 'store') and non-empty entityId")
+  }
   const session = await requireSession()
   const existing = await request("favorites", {
     token: session.access_token,
@@ -403,7 +504,13 @@ export async function toggleFavorite(entityType, entityId) {
     await request("favorites", { method: "DELETE", token: session.access_token, query: { id: `eq.${existing[0].id}` }, prefer: "return=representation" })
     return { action: "removed" }
   }
-  await insert("favorites", { user_id: session.user.id, entity_type: entityType, entity_id: entityId }, session.access_token)
+  try {
+    await insert("favorites", { user_id: session.user.id, entity_type: entityType, entity_id: entityId }, session.access_token)
+  } catch (error) {
+    // Concurrent double-tap may race into a unique violation (23505 / 409). Treat as idempotent add.
+    if (error?.code === "23505" || error?.status === 409) return { action: "added" }
+    throw error
+  }
   return { action: "added" }
 }
 
@@ -424,11 +531,11 @@ export async function fetchMyProductSubmissions(userId, limit, offset) {
 }
 
 export async function submitProductSubmission(payload) {
-  const session = await requireSession()
   const barcode = String(payload?.barcode || "").replace(/\D/g, "")
   if (!/^\d{8}$|^\d{12,14}$/.test(barcode) || !String(payload?.name || "").trim()) throw new Error("请填写有效 JAN 码和商品名称")
   const imageUrl = String(payload?.image_url || "").trim()
   if (imageUrl && !/^https?:\/\//i.test(imageUrl)) throw new Error("图片地址必须是 HTTP(S) URL")
+  const session = await requireSession()
   const normalized = { ...payload, id: payload.id || barcode, barcode, image_url: imageUrl }
   try {
     return await rpc("submit_product_submission", { payload: normalized }, session.access_token)
@@ -500,14 +607,14 @@ export async function fetchPendingPriceSubmissions(limit = 50) {
   const session = await requireSession()
   return request("user_price_logs", {
     token: session.access_token,
-    query: { select: "*,products:product_id(*),stores:store_id(*)", share_to_public: "eq.true", review_status: "eq.pending", order: "created_at.desc", limit },
+    query: { select: "*,products:product_id(*),stores:store_id(*)", share_to_public: "eq.true", review_status: "eq.pending", order: "created_at.desc", limit: boundedInt(limit, 50) },
   })
 }
 
 export async function fetchProductSubmissions(limit = 50) {
   const session = await requireSession()
   try {
-    return await request("product_submissions", { token: session.access_token, query: { select: "*", review_status: "eq.pending", order: "created_at.desc", limit } })
+    return await request("product_submissions", { token: session.access_token, query: { select: "*", review_status: "eq.pending", order: "created_at.desc", limit: boundedInt(limit, 50) } })
   } catch (error) {
     if (isMissingRelationError(error)) return []
     throw error
@@ -529,11 +636,11 @@ async function optionalRpc(name, body, normalize) {
 
 const report = (result) => firstRow(result) || {}
 
-export const fetchRecentPrices = (limit = 50) => userRpc("admin_recent_prices", { payload: { limit } })
+export const fetchRecentPrices = (limit = 50) => userRpc("admin_recent_prices", { payload: { limit: boundedInt(limit, 50) } })
 
 export async function adminFetchProfiles(limit = 100) {
   const session = await requireSession()
-  return request("profiles", { token: session.access_token, query: { select: "id,email,full_name,role,created_at", order: "created_at.desc", limit } })
+  return request("profiles", { token: session.access_token, query: { select: "id,email,full_name,role,created_at", order: "created_at.desc", limit: boundedInt(limit, 100) } })
 }
 
 export const adminReviewPriceSubmission = (id, action, note = "") =>
@@ -636,32 +743,43 @@ export function mapProductRow(row) {
   }
 }
 
+// O(N) single-pass per-store deduplication keeping the latest valid observation.
 export function offersFromPriceRows(rows = []) {
+  if (!Array.isArray(rows) || !rows.length) return []
   const latestByStore = new Map()
-  for (const row of rows.toSorted((a, b) => new Date(b.collected_at || 0) - new Date(a.collected_at || 0))) {
-    const store = row.stores || {}
-    const storeId = String(row.store_id || store.id || "")
-    const price = Number(row.price_yen)
-    if (!storeId || latestByStore.has(storeId) || !Number.isFinite(price) || price <= 0) continue
+  for (const row of rows) {
+    const store = row?.stores || {}
+    const storeId = String(row?.store_id || store.id || "")
+    const price = Number(row?.price_yen)
+    if (!storeId || !Number.isFinite(price) || price <= 0) continue
+    const parsedTime = row.collected_at ? Date.parse(row.collected_at) : 0
+    const time = Number.isFinite(parsedTime) ? parsedTime : 0
+    const prev = latestByStore.get(storeId)
+    if (prev && prev.time >= time) continue
     latestByStore.set(storeId, {
-      id: storeId,
-      name: String(store.name || "门店未登记"),
-      chain: String(store.chain_name || ""),
-      address: [store.pref, store.city, store.address].filter(Boolean).join(" "),
-      lat: Number.isFinite(store.lat) && Math.abs(store.lat) <= 90 ? store.lat : null,
-      lng: Number.isFinite(store.lng) && Math.abs(store.lng) <= 180 ? store.lng : null,
-      price,
-      member: Boolean(row.is_member_price),
-      sampledAt: row.collected_at,
-      distance: Number.isFinite(row.distance_km) && row.distance_km >= 0 ? row.distance_km : null,
+      time,
+      offer: {
+        id: storeId,
+        name: String(store.name || "门店未登记"),
+        chain: String(store.chain_name || ""),
+        address: [store.pref, store.city, store.address].filter(Boolean).join(" "),
+        lat: Number.isFinite(store.lat) && Math.abs(store.lat) <= 90 ? store.lat : null,
+        lng: Number.isFinite(store.lng) && Math.abs(store.lng) <= 180 ? store.lng : null,
+        price,
+        member: Boolean(row.is_member_price),
+        sampledAt: row.collected_at,
+        distance: Number.isFinite(row.distance_km) && row.distance_km >= 0 ? row.distance_km : null,
+      },
     })
   }
-  return [...latestByStore.values()]
+  return Array.from(latestByStore.values(), ({ offer }) => offer)
 }
 
 export function friendlyApiError(error) {
   const message = String(error?.message || error || "")
   if (error?.name === "TimeoutError") return "请求超时，请稍后重试。"
+  if (error?.status === 401 || /jwt expired|invalid token/i.test(message)) return "登录状态已失效，请重新登录。"
+  if (error?.status >= 500 || /upstream gateway returned html/i.test(message)) return "服务暂时不可用，请稍后重试。"
   if (/invalid login credentials/i.test(message)) return "邮箱或密码不正确。"
   if (/insufficient|credit|quota/i.test(message)) return "价格查询额度不足，请稍后再试。"
   if (/no_price_tasks_available/i.test(message)) return "当前没有可领取的补价任务。"

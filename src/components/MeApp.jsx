@@ -1,4 +1,3 @@
-import { motion } from "motion/react"
 import { Download, ListChecks, LoaderCircle, LogOut, Save, SkipForward, Sparkles, Trash2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
@@ -357,16 +356,16 @@ export default function MeApp() {
       <section className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8">
         {status && <div className="mb-6 rounded-2xl border bg-card px-4 py-3 text-sm shadow-sm" role="status">{status}</div>}
 
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="grid grid-cols-3 gap-2 border-b pb-5 sm:gap-4 sm:pb-8">
+        <div className="app-enter grid grid-cols-3 gap-2 border-b pb-5 sm:gap-4 sm:pb-8">
           {[["积分余额", credit?.balance ?? 0], ["已加载记录", logs.length], ["收藏", favorites.length]].map(([label, value]) => <div key={label} className="border-l-2 border-primary/25 pl-3 py-2 sm:pl-5"><p className="text-sm text-muted-foreground">{label}</p><p className="mt-1 font-mono text-2xl font-semibold">{value}</p></div>)}
-        </motion.div>
+        </div>
 
         {(task || needsCredits || recentViews.length > 1) && <div className="flex flex-wrap items-center justify-between gap-3 border-b py-4 text-sm"><p>{task ? "你有一项进行中的补价任务。" : needsCredits ? "查价积分不足，可通过补价任务获得积分。" : "继续比较最近浏览的商品。"}</p>{task || needsCredits ? <Button asChild size="sm" variant="outline"><a href="#price-tasks">{task ? "继续任务" : "获取积分"}</a></Button> : <Button size="sm" variant="outline" onClick={() => setDataTab("recent")}>查看最近浏览</Button>}</div>}
 
         <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] lg:items-start">
           <section className={`${panelClass} min-w-0`}>
             <div className="flex gap-2 overflow-x-auto pb-2" role="tablist" aria-label="个人数据分类">{dataTabs.map(([value, label, count], index) => <Button key={value} id={`account-tab-${value}`} role="tab" tabIndex={dataTab === value ? 0 : -1} onKeyDown={(event) => moveDataTab(event, index)} aria-selected={dataTab === value} aria-controls={`account-panel-${value}`} size="sm" variant={dataTab === value ? "default" : "ghost"} className="shrink-0 rounded-full" onClick={() => setDataTab(value)}>{label}<span className="font-mono text-xs opacity-70">{count}</span></Button>)}</div>
-            <motion.div id={`account-panel-${dataTab}`} role="tabpanel" tabIndex={0} aria-labelledby={`account-tab-${dataTab}`} key={dataTab} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.28 }} className="mt-6">
+            <div id={`account-panel-${dataTab}`} role="tabpanel" tabIndex={0} aria-labelledby={`account-tab-${dataTab}`} key={dataTab} className="app-enter mt-6">
               <div className="flex items-end justify-between gap-4"><div><h2 className="text-2xl font-semibold">{dataInfo[dataTab][0]}</h2><p className="mt-1 text-sm text-muted-foreground">{dataInfo[dataTab][1]}</p></div><div className="flex shrink-0 gap-1">{dataCompareHref && <Button asChild size="sm" variant="outline"><a href={dataCompareHref}>比较商品 {dataCompareIds.length}</a></Button>}{dataTab === "recent" && recentViews.length > 0 && <Button size="sm" variant="ghost" onClick={() => { clearRecentViews(); setRecentViews([]) }}>清空</Button>}</div></div>
 
               {dataTab === "logs" && <div className={listClass}>{logs.length ? logs.map((log) => <div key={log.id} className={rowClass}><div className="min-w-0"><p className="truncate font-medium">{log.products?.name || productNames.get(String(log.product_id)) || log.product_id}</p><p className="mt-1 truncate text-xs text-muted-foreground">{log.stores?.name || storeNames.get(String(log.store_id)) || "未指定门店"}，{formatDate(log.purchased_at || log.created_at)}{log.note ? `，${log.note}` : ""}</p></div><span className="shrink-0 font-mono font-semibold">{formatPrice(log.price_yen)}</span></div>) : <div className="py-10 text-center"><p className="text-sm text-muted-foreground">还没有价格记录。</p><Button asChild variant="outline" className="mt-4"><a href={"#quick-log"}>记录第一笔价格</a></Button></div>}</div>}
@@ -379,10 +378,10 @@ export default function MeApp() {
                 {historyError && <p role="alert" className="text-sm text-destructive">{historyError}</p>}
                 {historyMore[dataTab] && <Button variant="outline" disabled={historyBusy} onClick={() => loadMoreHistory(dataTab)}>{historyBusy ? "正在加载" : historyError ? "重试加载" : "加载更多记录"}</Button>}
               </div>}
-            </motion.div>
+            </div>
           </section>
           <div className="min-w-0 space-y-5 lg:sticky lg:top-24">
-            <motion.section id="quick-log" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08 }} className={`${panelClass} scroll-mt-24`}>
+            <section id="quick-log" className={`app-enter ${panelClass} scroll-mt-24`}>
               <div><h2 className="text-xl font-semibold">快速记录价格</h2><p className="mt-1 text-sm text-muted-foreground">选择商品并输入价格即可。</p></div>
               <form onSubmit={saveLog} className="mt-6 space-y-4">
                 <label><span className="mb-2 block text-sm font-medium">搜索商品</span><Input type="search" value={productSearch} onChange={(event) => setProductSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && filteredProducts[0]) { event.preventDefault(); setLogForm((value) => ({ ...value, product_id: String(filteredProducts[0].id) })) } }} placeholder="商品名、品牌或 JAN 码" /></label>
@@ -393,7 +392,7 @@ export default function MeApp() {
                 <details open><summary className="min-h-11 cursor-pointer py-3 text-sm font-medium text-muted-foreground">门店与备注（可选）</summary><div className="mt-2 space-y-4"><label><span className="mb-2 block text-sm font-medium">搜索门店</span><Input type="search" value={storeSearch} onChange={(event) => setStoreSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (!storeSearchResult.busy && !storeSearchResult.error && filteredStores[0]) selectStore(String(filteredStores[0].id)) } }} placeholder="店名、连锁、城市或地址" maxLength={200} /></label><p className="text-xs text-muted-foreground" role={storeSearchResult.error ? "alert" : "status"} aria-live="polite">{storeSearchResult.busy ? "正在搜索完整门店目录…" : storeSearchResult.error || (filteredStores.length === 100 ? "显示前 100 家，请补充城市、地址或完整店名。" : `匹配 ${filteredStores.length} 家门店`)}{storeSearchResult.error && <Button type="button" variant="link" size="sm" onClick={storeSearchResult.retry}>重试门店搜索</Button>}</p><label><span className="mb-2 block text-sm font-medium">门店</span><select aria-label="门店" value={logForm.store_id} onChange={(event) => selectStore(event.target.value)} className="h-11 w-full rounded-xl border bg-background px-3 text-sm"><option value="">不指定门店</option>{selectedStoreOutsideSearch && <option value={selectedStoreOutsideSearch.id}>{selectedStoreOutsideSearch.name}（已选择）</option>}{filteredStores.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label><span className="mb-2 block text-sm font-medium">备注</span><Input value={logForm.note} onChange={(event) => setLogForm({ ...logForm, note: event.target.value })} placeholder="促销、会员价等" /></label></div></details>
                 <Button type="submit" className="w-full" disabled={savingLog}>{savingLog ? <LoaderCircle className="animate-spin" /> : <Save />}{savingLog ? "正在保存" : "保存记录"}</Button>
               </form>
-            </motion.section>
+            </section>
 
             <section id="price-tasks" className={`${panelClass} scroll-mt-24`}>
               <div className="flex items-start justify-between"><div><h2 className="text-xl font-semibold">随机补价任务</h2><p className="mt-1 text-sm text-muted-foreground">审核通过后获得 {credit?.approved_contribution_reward ?? 0} 积分。</p></div><ListChecks className="size-5 text-primary" /></div>

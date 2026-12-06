@@ -327,7 +327,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
     setStatus("正在启动相机…")
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false })
-      if (!openRef.current || epoch !== scanEpochRef.current) { stream.getTracks().forEach((track) => track.stop()); return }
+      if (!openRef.current || epoch !== scanEpochRef.current || !videoRef.current) { stream.getTracks().forEach((track) => track.stop()); return }
       streamRef.current = stream
       videoRef.current.srcObject = stream
       await videoRef.current.play()
@@ -351,7 +351,11 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
         lastDetection = now
         try {
           const video = videoRef.current
-          const crop = !enableOcr && getBarcodeCrop(video.videoWidth, video.videoHeight,
+          if (!video || !video.videoWidth || !video.videoHeight) {
+            if (openRef.current && streamRef.current === stream) frameRef.current = requestAnimationFrame(scan)
+            return
+          }
+          const crop = !enableOcr && stageRef.current && viewfinderRef.current && getBarcodeCrop(video.videoWidth, video.videoHeight,
             stageRef.current.getBoundingClientRect(), viewfinderRef.current.getBoundingClientRect())
           snapshot.width = crop ? crop.width : video.videoWidth
           snapshot.height = crop ? crop.height : video.videoHeight
@@ -407,7 +411,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
       if (!openRef.current || epoch !== scanEpochRef.current) return
       await lookupRef.current(result.rawValue, result.boundingBox, result.snapshot, true)
     } catch (error) {
-      if (openRef.current && epoch === scanEpochRef.current) setStatus(error.message || "图片识别失败，请重试。")
+      if (openRef.current && epoch === scanEpochRef.current) setStatus(friendlyApiError(error) || "图片识别失败，请重试。")
     } finally {
       if (request === imageRequestRef.current) setReadingImage(false)
     }

@@ -260,6 +260,8 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       if (!active.current) { frame.width = frame.height = 0; return }
       const result = await fillPrice(row.id, frame, false, barcode)
       if (allowRetry && result.retry && latestLiveId.current === row.id) retryFrame.current = { row, after: performance.now() + 350 }
+    }).catch(() => {
+      frame.width = frame.height = 0
     }).finally(() => {
       jobs.count--
       if (active.current && !jobs.count) setBusy("")

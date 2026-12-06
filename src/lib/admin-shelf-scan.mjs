@@ -1,5 +1,8 @@
 import { rotateScanImage } from "./barcode-scanner.mjs"
+import { decodeEanFromCanvas } from "./ean-decoder.mjs"
 import { catalogGtin } from "./gtin.mjs"
+import { logDiagnostic } from "./logger.mjs"
+import { isTaxPair, MAX_SHELF_PRICE_YEN, parseYenToken } from "./tax-price.mjs"
 
 export function productCode(value) {
   const input = String(value || "").normalize("NFKC").trim()
@@ -20,6 +23,11 @@ export function productCode(value) {
   }
 }
 
+export function shelfQuoteKey(row) {
+  const gtin = catalogGtin(productCode(row?.code))
+  return gtin && row?.store?.id ? `${gtin}\0${row.store.id}\0${row.member ? 1 : 0}` : ""
+}
+
 export function preferredShelfPrice(text, { requireTaxEvidence = false } = {}) {
   const normalized = String(text || "").normalize("NFKC")
     // OCR often appends a dot/comma for 円 or an underline. Keep real decimal and grouping marks.
@@ -28,18 +36,18 @@ export function preferredShelfPrice(text, { requireTaxEvidence = false } = {}) {
   const taxed = []
   const currency = []
   for (const match of normalized.matchAll(/(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{1,6})(?![\d.,])/g)) {
-    const price = Number(match[1].replaceAll(",", ""))
+    const price = parseYenToken(match[1])
+    if (!price) continue
     const before = normalized.slice(0, match.index)
     const after = normalized.slice(match.index + match[0].length)
-    if (price < 1 || price > 100000 || /^\s*(?:%|mg|kg|ml|g\b|錠|粒|個|枚|本入)/i.test(after)) continue
+    if (/^\s*(?:%|mg|kg|ml|g\b|錠|粒|個|枚|本入)/i.test(after)) continue
     amounts.add(price)
     if (/税\s*込(?:み|価格)?[ \t:¥(]*$/.test(before) || /^[ \t]*(?:円[ \t]*)?\([ \t]*税\s*込/.test(after)) taxed.push(price)
     if (/¥[ \t]*$/.test(before) || /^[ \t]*円/.test(after)) currency.push(price)
   }
   if (taxed.length) return String(Math.max(...taxed))
   const numbers = [...amounts]
-  const pairs = numbers.filter((gross) => numbers.some((net) => net >= 10 && net < gross
-    && [1.08, 1.1].some((rate) => Math.abs(net * rate - gross) < 1)))
+  const pairs = numbers.filter((gross) => numbers.some((net) => isTaxPair(net, gross)))
   if (pairs.length) return String(Math.max(...pairs))
   if (requireTaxEvidence) return ""
   if (currency.length) return String(Math.max(...currency))
@@ -78,7 +86,7 @@ function decodeCanvas(reader, canvas, record) {
     }
     return code
   } catch (error) {
-    if (!["NotFoundException", "ChecksumException", "FormatException"].includes(error.getKind?.())) throw error
+    if (!["NotFoundException", "ChecksumException", "FormatException"].includes(error?.getKind?.())) throw error
     return ""
   }
 }
@@ -89,14 +97,20 @@ export async function createShelfReader() {
     const supported = await globalThis.BarcodeDetector?.getSupportedFormats()
     const formats = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "qr_code", "itf"].filter((f) => supported?.includes(f))
     if (formats.length) detector = new globalThis.BarcodeDetector({ formats })
-  } catch {}
+  } catch (error) {
+    logDiagnostic("shelf-reader", "warn", "barcode_detector_init_failed", { error })
+  }
   let readers
+  let zxingUnavailable = false
   return async (canvas) => {
+    if (!canvas) return classifyShelfCodes([])
     let values = []
     const locations = new Map()
     function record(code, x0, x1, y0, y1) {
       if (x1 - x0 < 8 || x1 - x0 < 1.4 * (y1 - y0) || !canvas.width || !canvas.height) return
-      locations.set(productCode(code), { x: x0 / canvas.width, width: (x1 - x0) / canvas.width,
+      const parsed = productCode(code)
+      if (!parsed) return
+      locations.set(parsed, { x: x0 / canvas.width, width: (x1 - x0) / canvas.width,
         y: (y0 + y1) / (2 * canvas.height) })
     }
     if (detector) {
@@ -106,14 +120,34 @@ export async function createShelfReader() {
         for (const { boundingBox: b, rawValue, format } of items) {
           if (b && format !== "qr_code") record(rawValue, b.x, b.x + b.width, b.y, b.y + b.height)
         }
+      } catch (error) {
+        logDiagnostic("shelf-reader", "warn", "barcode_detector_failed", { error })
+        detector = null
       }
-      catch { detector = null }
       if (values.some(productCode)) return withBarcodeLocation(values, locations)
     }
-    if (!readers) {
-      const { BrowserMultiFormatOneDReader, BrowserQRCodeReader } = await import("@zxing/browser")
-      readers = { linear: new BrowserMultiFormatOneDReader(), qr: new BrowserQRCodeReader() }
+    if (!canvas.width || !canvas.height) return withBarcodeLocation(values, locations)
+    // Fast zero-dependency 1D EAN/UPC scan before falling back to ZXing for QR / Code128.
+    for (const item of decodeEanFromCanvas(canvas)) {
+      values.push(item.rawValue)
+      if (item.boundingBox) {
+        const b = item.boundingBox
+        record(item.rawValue, b.x, b.x + b.width, b.y - 10, b.y + 10)
+      }
     }
+    if (values.some(productCode)) return withBarcodeLocation(values, locations)
+
+    if (!readers && !zxingUnavailable) {
+      try {
+        const { BrowserMultiFormatOneDReader, BrowserQRCodeReader } = await import("@zxing/browser")
+        readers = { linear: new BrowserMultiFormatOneDReader(), qr: new BrowserQRCodeReader() }
+      } catch (error) {
+        zxingUnavailable = true
+        logDiagnostic("shelf-reader", "warn", "zxing_unavailable", { error })
+      }
+    }
+    if (!readers) return withBarcodeLocation(values, locations)
+
     values.push(decodeCanvas(readers.qr, canvas), decodeCanvas(readers.linear, canvas, record))
     if (!values.some(productCode)) {
       const rotated = rotateScanImage(canvas)
@@ -121,7 +155,7 @@ export async function createShelfReader() {
       finally { rotated.width = rotated.height = 0 }
     }
     // Electronic labels often put the JAN at the edge, below the price.
-    if (!values.some(productCode)) {
+    if (!values.some(productCode) && typeof document !== "undefined") {
       const band = document.createElement("canvas")
       band.width = canvas.width
       band.height = Math.max(1, Math.ceil(canvas.height / 3))
@@ -137,7 +171,7 @@ export async function createShelfReader() {
 }
 
 export function parseShelfList(text, { keepInvalid = false } = {}) {
-  return String(text).normalize("NFKC").split(/\r?\n/).flatMap((line, index) => {
+  return String(text ?? "").normalize("NFKC").split(/\r?\n/).flatMap((line, index) => {
     if (!line.trim()) return []
     const normalized = line.trim().replace(/^"(\d+)"(?=\s*[,\t])/, "$1")
       .replace(/([,\t]\s*)"([¥￥]?[\d,]+)"$/, "$1$2")
@@ -154,9 +188,10 @@ export function parseShelfList(text, { keepInvalid = false } = {}) {
   })
 }
 
-export const validShelfPrice = (value) => /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 100000
+export const validShelfPrice = (value) => /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= MAX_SHELF_PRICE_YEN
 
 export function makeShelfPriceImage(original) {
+  if (!original?.width || !original?.height) throw new RangeError("makeShelfPriceImage requires a non-empty image")
   const canvas = document.createElement("canvas")
   const scale = Math.min(1, 1200 / Math.max(original.width, original.height))
   canvas.width = Math.max(1, Math.round(original.width * scale))
@@ -190,7 +225,7 @@ export function shelfBatchState(rows, busy, streaming) {
     const code = productCode(row.code)
     if (!code) return { phase: "invalid-code", line, hint: `请补扫或修正第 ${line} 行的商品条码。` }
     if (!validShelfPrice(row.price)) return { phase: "invalid-price", line, hint: `请在第 ${line} 行填写 1–100,000 的整数含税价格。` }
-    const key = JSON.stringify([catalogGtin(code), row.store.id, row.member])
+    const key = shelfQuoteKey(row)
     if (seen.has(key)) return { phase: "duplicate", line, hint: `第 ${line} 行与前面的条目重复，请核对门店、条码和会员价类型。` }
     seen.add(key)
   }

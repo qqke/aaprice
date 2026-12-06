@@ -1,13 +1,11 @@
-import { catalogGtin, validGtin } from "./gtin.mjs"
-import { productCode, validShelfPrice } from "./admin-shelf-scan.mjs"
+import { validGtin } from "./gtin.mjs"
+import { logDiagnostic } from "./logger.mjs"
+import { productCode, shelfQuoteKey, validShelfPrice } from "./admin-shelf-scan.mjs"
 
 export const shelfPageSize = 50
 export const shelfChunkSize = 64
 
-export function quoteKey(row) {
-  const gtin = catalogGtin(productCode(row.code))
-  return gtin && JSON.stringify([gtin, row.store.id, row.member])
-}
+export const quoteKey = shelfQuoteKey
 
 // Hold every member of a duplicate group so the operator decides which price to keep.
 export function readyShelfRows(rows) {
@@ -22,6 +20,7 @@ export function readyShelfRows(rows) {
 }
 
 export function mergeShelfEntries(rows, entries, store, createRow) {
+  if (!store?.id) throw new TypeError("mergeShelfEntries requires a store with a non-empty id")
   const next = [...rows]
   const index = new Map()
   rows.forEach((row, i) => {
@@ -47,26 +46,36 @@ export function mergeShelfEntries(rows, entries, store, createRow) {
 
 // Process one bounded chunk at a time. Checkpoint identities before sending writes
 // so a lost response can be reconciled against the original collection timestamp.
-export async function saveShelfChunks(rows, { lookup, write, previous, checkpoint, complete, active, describeError }) {
+export async function saveShelfChunks(rows, handlers) {
+  if (!Array.isArray(rows)) throw new TypeError("saveShelfChunks expects an array of rows")
+  const required = ["lookup", "write", "previous", "checkpoint", "complete", "active", "describeError"]
+  for (const fn of required) {
+    if (typeof handlers?.[fn] !== "function") throw new TypeError(`saveShelfChunks missing required handler: ${fn}`)
+  }
+  const { lookup, write, previous, checkpoint, complete, active, describeError } = handlers
   let saved = 0
   for (let start = 0; start < rows.length && active(); start += shelfChunkSize) {
     const chunk = rows.slice(start, start + shelfChunkSize)
-    const pending = chunk.filter(row => !row.product)
+    const pendingCodes = [...new Set(chunk.filter(row => !row.product).map(row => productCode(row.code)).filter(Boolean))]
     let matches
-    try { matches = pending.length ? await lookup(pending.map(row => productCode(row.code))) : new Map() }
+    try { matches = pendingCodes.length ? await lookup(pendingCodes) : new Map() }
     catch (error) {
-      // The catalog is unavailable. The rest of the queue is still untouched.
+      logDiagnostic("shelf-save", "error", "chunk_lookup_failed", { start, count: pendingCodes.length, error })
       throw new Error("商品匹配中断：" + describeError(error))
     }
     if (!active()) break
     const updates = new Map()
     const writes = []
     for (const row of chunk) {
-      const match = matches.get(productCode(row.code))
-      const product = row.product || match?.product
       const barcode = productCode(row.code)
+      const match = matches.get(barcode)
+      const product = row.product || match?.product
       if (match?.error || (!product && !validNewShelfBarcode(barcode))) {
         updates.set(row.id, { error: match?.error || "新商品条码校验失败，请核对包装上的完整条码。" })
+        continue
+      }
+      if (!row?.store?.id || !validShelfPrice(String(row.price))) {
+        updates.set(row.id, { error: "门店或价格无效，请核对后重试。" })
         continue
       }
       updates.set(row.id, { attempted: true, product, error: "" })
@@ -96,7 +105,10 @@ export async function saveShelfChunks(rows, { lookup, write, previous, checkpoin
             confirmedId = receipt.id
           }
           successes.set(row.id, confirmedId)
-        } catch (error) { errors.set(row.id, describeError(error)) }
+        } catch (error) {
+          logDiagnostic("shelf-save", "warn", "row_write_failed", { rowId: row.id, code: payload.barcode || payload.product_id, error })
+          errors.set(row.id, describeError(error))
+        }
       }
     }
     await Promise.all(Array.from({ length: Math.min(6, writes.length) }, worker))
