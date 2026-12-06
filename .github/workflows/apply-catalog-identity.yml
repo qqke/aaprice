@@ -8,6 +8,7 @@ on:
       - supabase/migrations/20261202124704_verify_shelf_price_saves.sql
       - supabase/migrations/20261202125319_admin_recent_prices.sql
       - supabase/migrations/20261205020000_daily_manual_prices.sql
+      - supabase/migrations/20261206010000_reject_stale_daily_prices.sql
       - supabase/checks/admin_upsert_price.sql
       - .github/workflows/apply-catalog-identity.yml
   workflow_dispatch:
@@ -49,6 +50,7 @@ jobs:
           cp supabase/migrations/20261201141943_restore_admin_upsert_price.sql "$work/supabase/migrations/"
           cp supabase/migrations/20261202124704_verify_shelf_price_saves.sql supabase/migrations/20261202125319_admin_recent_prices.sql "$work/supabase/migrations/"
           cp supabase/migrations/20261205020000_daily_manual_prices.sql "$work/supabase/migrations/"
+          cp supabase/migrations/20261206010000_reject_stale_daily_prices.sql "$work/supabase/migrations/"
           # Build online on the live price history. The migration also covers fresh installations.
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           select 'drop index concurrently public.prices_recent_admin_idx'
