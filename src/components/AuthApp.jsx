@@ -6,6 +6,9 @@ import Turnstile from "@/components/Turnstile"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { GlassButton } from "@/components/liquid-glass/glass-button"
+import { GlassCard } from "@/components/liquid-glass/glass-card"
+import { GlassInput } from "@/components/liquid-glass/glass-input"
 import {
   fetchCurrentProfile,
   friendlyApiError,
@@ -140,7 +143,7 @@ export default function AuthApp() {
   return (
     <AppShell session={session} profile={profile}>
       <section className="mx-auto max-w-lg px-4 py-8 pb-28 sm:px-6 sm:py-14">
-        <div className="app-enter glass-surface rounded-[1.75rem] border p-6 sm:p-9">
+        <GlassCard className="app-enter rounded-[1.75rem] p-6 sm:p-9">
           {sessionLoading ? <div className="flex min-h-64 items-center justify-center text-muted-foreground"><LoaderCircle className="mr-2 animate-spin" /> 读取会话</div> : session && mode === "login" ? (
             <div className="flex min-h-64 flex-col justify-between">
               <div><Badge className="gap-1"><CheckCircle2 className="size-3" /> 已登录</Badge><h2 className="mt-5 text-2xl font-semibold">{profile?.full_name || session.user.email}</h2><p className="mt-2 text-muted-foreground">角色：{profile?.role || "user"}</p></div>
@@ -150,18 +153,18 @@ export default function AuthApp() {
             <form onSubmit={submit} aria-busy={loading}>
               <div><h1 className="text-3xl font-semibold tracking-tight">{title}</h1><p className="mt-2 text-sm text-muted-foreground">{description}</p></div>
               <div className="mt-8 space-y-4">
-                {mode !== "reset" && <label className="block"><span className="mb-2 block text-sm font-medium">邮箱</span><Input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" placeholder="name@example.com" readOnly={loading} /></label>}
+                {mode !== "reset" && <label className="block"><span className="mb-2 block text-sm font-medium">邮箱</span><GlassInput size="lg" className="w-full" type="email" value={email} onValueChange={setEmail} clearLabel="清除邮箱" required autoComplete="email" placeholder="name@example.com" readOnly={loading} /></label>}
                 {mode !== "resetRequest" && <label className="block"><span className="mb-2 block text-sm font-medium">密码</span><span className="relative block"><Input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} required autoComplete={mode === "login" ? "current-password" : "new-password"} placeholder="至少 8 位" readOnly={loading} className="pr-12" /><Button type="button" variant="ghost" size="icon-sm" onClick={() => setShowPassword((value) => !value)} className="absolute right-0 top-1/2 -translate-y-1/2" aria-label={showPassword ? "隐藏密码" : "显示密码"}>{showPassword ? <EyeOff /> : <Eye />}</Button></span></label>}
-                {(mode === "register" || mode === "reset") && <label className="block"><span className="mb-2 block text-sm font-medium">确认密码</span><Input type={showPassword ? "text" : "password"} value={confirm} onChange={(event) => setConfirm(event.target.value)} required autoComplete="new-password" placeholder="再次输入" readOnly={loading} /></label>}
+                {(mode === "register" || mode === "reset") && <label className="block"><span className="mb-2 block text-sm font-medium">确认密码</span><GlassInput size="lg" className="w-full" clearable={false} type={showPassword ? "text" : "password"} value={confirm} onValueChange={setConfirm} required autoComplete="new-password" placeholder="再次输入" readOnly={loading} /></label>}
                 {mode !== "reset" && <Turnstile key={mode} onToken={setCaptchaToken} />}
                 {status && <p className={`rounded-xl border px-4 py-3 text-sm ${statusType === "error" ? "border-destructive/25 bg-destructive/5 text-destructive" : statusType === "success" ? "border-primary/25 bg-primary/5 text-foreground" : "bg-muted"}`} role={statusType === "error" ? "alert" : "status"} aria-live="polite">{status}</p>}
               </div>
-              <Button type="submit" className="mt-6 min-h-12 w-full rounded-xl" disabled={loading}>{loading ? <LoaderCircle className="animate-spin" /> : mode === "register" ? <UserPlus /> : <Mail />}{loading ? mode === "login" ? "正在登录" : "正在处理" : submitLabel}</Button>
+              <GlassButton type="submit" material="tinted" size="lg" pull={false} className="mt-6 w-full bg-primary text-primary-foreground" disabled={loading}>{loading ? <LoaderCircle className="animate-spin" /> : mode === "register" ? <UserPlus /> : <Mail />}{loading ? mode === "login" ? "正在登录" : "正在处理" : submitLabel}</GlassButton>
               {mode === "register" && <p className="mt-3 text-xs leading-5 text-muted-foreground">注册即表示你已阅读<a className="mx-1 font-medium text-foreground underline underline-offset-4" href={appPath("/privacy/")}>隐私与数据说明</a>及<a className="ml-1 font-medium text-foreground underline underline-offset-4" href={appPath("/disclosure/")}>服务说明</a>。</p>}
               <div className="mt-4 flex flex-wrap justify-between gap-2"><Button type="button" variant="ghost" size="sm" disabled={loading} onClick={() => switchMode(mode === "login" ? "register" : "login")}>{toggleLabel}</Button>{mode === "login" && <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={() => switchMode("resetRequest")}>忘记密码</Button>}</div>
             </form>
           )}
-        </div>
+        </GlassCard>
       </section>
     </AppShell>
   )

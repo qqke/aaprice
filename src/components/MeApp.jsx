@@ -5,6 +5,8 @@ import AppShell, { AppLoading } from "@/components/AppShell"
 import useStoreSearch from "@/components/useStoreSearch"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { GlassButton } from "@/components/liquid-glass/glass-button"
+import { GlassCard } from "@/components/liquid-glass/glass-card"
 import { Input } from "@/components/ui/input"
 import {
   changePassword,
@@ -352,13 +354,13 @@ export default function MeApp() {
   if (!session) return <AppShell eyebrow="个人中心" title="登录后管理自己的价格。" description="收藏、记录、额度和任务会同步到你的 LOWPRICE 账号。"><div className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8"><Button asChild><a href={appPath(`/login/?redirect=${encodeURIComponent(appPath("/me/"))}`)}>登录或注册</a></Button></div></AppShell>
 
   return (
-    <AppShell title={profile?.full_name || "我的账户"} description={session.user.email} session={session} profile={profile} actions={<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={exportAccountData} disabled={exporting}><Download /> 导出数据</Button><Button variant="outline" onClick={logout}><LogOut /> 退出登录</Button></div>}>
+    <AppShell title={profile?.full_name || "我的账户"} description={session.user.email} session={session} profile={profile} actions={<div className="flex flex-wrap gap-2"><GlassButton size="lg" pull={false} onClick={exportAccountData} disabled={exporting}><Download /> 导出数据</GlassButton><GlassButton size="lg" pull={false} onClick={logout}><LogOut /> 退出登录</GlassButton></div>}>
       <section className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8">
         {status && <div className="mb-6 rounded-2xl border bg-card px-4 py-3 text-sm shadow-sm" role="status">{status}</div>}
 
-        <div className="app-enter grid grid-cols-3 gap-2 rounded-2xl border bg-card p-3 sm:gap-4 sm:p-5">
+        <GlassCard className="app-enter grid grid-cols-3 gap-2 rounded-2xl p-3 sm:gap-4 sm:p-5">
           {[["积分余额", credit?.balance ?? 0], ["已加载记录", logs.length], ["收藏", favorites.length]].map(([label, value]) => <div key={label} className="min-w-0 rounded-xl bg-muted/50 px-2 py-3 sm:px-5"><p className="text-sm text-muted-foreground">{label}</p><p className="mt-1 font-mono text-2xl font-semibold">{value}</p></div>)}
-        </div>
+        </GlassCard>
 
         {(task || needsCredits || recentViews.length > 1) && <div className="flex flex-wrap items-center justify-between gap-3 border-b py-4 text-sm"><p>{task ? "你有一项进行中的补价任务。" : needsCredits ? "查价积分不足，可通过补价任务获得积分。" : "继续比较最近浏览的商品。"}</p>{task || needsCredits ? <Button asChild size="sm" variant="outline"><a href="#price-tasks">{task ? "继续任务" : "获取积分"}</a></Button> : <Button size="sm" variant="outline" onClick={() => setDataTab("recent")}>查看最近浏览</Button>}</div>}
 

@@ -6,6 +6,8 @@ import AdminShelfPrices from "@/components/AdminShelfPrices"
 import CommercialProductSearch from "@/components/CommercialProductSearch"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { GlassButton } from "@/components/liquid-glass/glass-button"
+import { GlassCard } from "@/components/liquid-glass/glass-card"
 import { Input } from "@/components/ui/input"
 import {
   adminAdjustCredits,
@@ -555,9 +557,9 @@ export default function AdminApp() {
       <section className="mx-auto max-w-[1320px] px-3 pb-24 sm:px-6 lg:px-8">
         <header className="flex items-center justify-between gap-3 py-4 sm:py-6">
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">管理工作台</h1>
-          {tab !== "shelf" && <Button variant="outline" className="min-h-11" onClick={refresh} disabled={busy || dataLoading}><RefreshCw className={dataLoading ? "animate-spin" : ""} /> 刷新</Button>}
+          {tab !== "shelf" && <GlassButton size="lg" pull={false} onClick={refresh} disabled={busy || dataLoading}><RefreshCw className={dataLoading ? "animate-spin" : ""} /> 刷新</GlassButton>}
         </header>
-        <nav className="admin-tabs flex gap-1 overflow-x-auto rounded-2xl border bg-card/80 p-1.5" role="tablist" aria-label="管理功能">
+        <GlassCard className="admin-tabs flex gap-1 overflow-x-auto rounded-2xl p-1.5" role="tablist" aria-label="管理功能">
           {tabs.map(([value, label, Icon], i) => <button key={value} type="button" disabled={busy} id={`admin-tab-${value}`} role="tab" tabIndex={tab === value ? 0 : -1}
             aria-selected={tab === value} aria-controls={`admin-panel-${value}`}
             aria-description={value === "review" && pendingReviews > 0 ? `待审核 ${pendingReviews} 条` : undefined}
@@ -572,7 +574,7 @@ export default function AdminApp() {
             }}><Icon aria-hidden="true" className="size-4 shrink-0" />{label}
               {value === "review" && pendingReviews > 0 && <span aria-hidden="true" className="rounded-full bg-current/10 px-1.5 text-xs tabular-nums">{pendingReviews > 99 ? "99+" : pendingReviews}</span>}
             </button>)}
-        </nav>
+        </GlassCard>
         <div inert={busy || undefined} aria-busy={busy} className={busy ? "opacity-70" : ""}>
         {status && <div className="mt-6 rounded-xl border bg-card px-4 py-3 text-sm" role="status">{status}</div>}
         {dataLoading && <p className="mt-4 text-sm text-muted-foreground" role="status">正在加载当前工作区…</p>}

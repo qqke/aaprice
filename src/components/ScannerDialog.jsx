@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { GlassButton } from "@/components/liquid-glass/glass-button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import {
@@ -476,7 +477,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
             {manualCode && <button type="button" className="scanner-clear" aria-label="清空条码" disabled={lookingUp || submitting || readingImage} onClick={() => { setManualCode(""); setManualError(""); manualInputRef.current?.focus() }}><X className="size-5" /></button>}
           </div>
           {manualError && <p id="manual-jan-error" className="mt-2 text-sm text-amber-300" role="alert">{manualError}</p>}
-          <Button type="submit" className="mt-4 w-full" disabled={lookingUp || submitting || readingImage}>{lookingUp && <LoaderCircle className="animate-spin" />}{lookingUp ? "查询中" : "查询商品"}</Button>
+          <GlassButton type="submit" material="tinted" size="lg" pull={false} className="mt-4 w-full bg-primary text-primary-foreground" disabled={lookingUp || submitting || readingImage}>{lookingUp && <LoaderCircle className="animate-spin" />}{lookingUp ? "查询中" : "查询商品"}</GlassButton>
           <Button type="button" variant="ghost" className="mt-3 w-full" disabled={lookingUp || submitting || readingImage} onClick={returnToCamera}><ScanLine />返回扫码</Button>
         </form>}
         {missingCode && !draft && <div ref={missingResultRef} tabIndex={-1} className="scanner-panel scanner-result outline-none">
@@ -484,7 +485,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
           <h3 className="text-xl font-semibold">暂未收录此商品</h3>
           <p className="mt-2 text-sm text-muted-foreground">已识别条码：{missingCode}</p>
           <p className="mt-3 text-sm leading-relaxed text-muted-foreground">重新扫描，或试试商品名称、品牌。</p>
-          <div className="scanner-result-actions"><Button type="button" className="w-full" onClick={returnToCamera} disabled={lookingUp}><ScanLine />重新扫描</Button>
+          <div className="scanner-result-actions"><GlassButton type="button" material="tinted" size="lg" pull={false} className="w-full bg-primary text-primary-foreground" onClick={returnToCamera} disabled={lookingUp}><ScanLine />重新扫描</GlassButton>
           {!session && <Button asChild className="mt-3 w-full"><a href={appPath(`/login/?redirect=${encodeURIComponent(appPath(`/scan/?jan=${missingCode}`))}`)}>登录并登记商品</a></Button>}
           <Button asChild variant="outline" className="mt-3 w-full" disabled={lookingUp}><a href={appPath("/#product-search")} aria-disabled={lookingUp} onClick={(event) => { if (lookingUp) event.preventDefault() }}>输入名称搜索</a></Button>
           <Button type="button" variant="ghost" className="mt-5 w-full" onClick={supplementMissing} disabled={lookingUp}>{lookingUp ? <LoaderCircle className="animate-spin" /> : <Plus />}{lookingUp ? "正在准备补录" : "帮忙补录商品（可选）"}</Button>

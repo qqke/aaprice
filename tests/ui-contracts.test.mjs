@@ -95,7 +95,7 @@ test("keeps production UI interaction contracts", async () => {
   assert.match(account, /fetchProductsByIds\(relatedProductIds\)/)
   assert.match(account, /exportAccountData/)
   assert.match(account, /aprice-account-/)
-  assert.match(account, /> 导出数据<\/Button>/)
+  assert.match(account, /> 导出数据<\/GlassButton>/)
   assert.match(account, /deleteConfirmation !== "删除账户"/)
   assert.match(account, /await deleteAccount\(\)/)
   assert.match(account, /永久删除账户/)

@@ -3,6 +3,7 @@ import SaveNotice from "@/components/SaveNotice"
 import { Fragment, useLayoutEffect, useEffect, useMemo, useRef, useState } from "react"
 import { Camera, Image, Store, Plus, Save, ScanLine, LocateFixed } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { GlassButton } from "@/components/liquid-glass/glass-button"
 import { Input } from "@/components/ui/input"
 import ShelfStream from "@/components/ShelfStream"
 import ShelfSaveReceipt from "@/components/ShelfSaveReceipt"
@@ -505,7 +506,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       <input type="file" accept="image/*" capture="environment" hidden ref={cameraInput} onChange={scanPhoto} />
       <input type="file" accept="image/*" hidden ref={galleryInput} onChange={scanPhoto} />
       {!recording && <div className="grid grid-cols-2 gap-2 border-t pt-3 sm:grid-cols-3 xl:grid-cols-2">
-        <Button size="lg" className="col-span-2 min-h-14 sm:col-span-1 xl:col-span-2" disabled={Boolean(busy)} onClick={requestScan}><ScanLine />连续扫描</Button>
+        <GlassButton size="lg" pull={false} material="tinted" className="col-span-2 min-h-14 bg-primary text-primary-foreground sm:col-span-1 xl:col-span-2" disabled={Boolean(busy)} onClick={requestScan}><ScanLine />连续扫描</GlassButton>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput)}><Camera />拍价签</Button>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(galleryInput)}><Image />选照片</Button>
       </div>}
@@ -595,7 +596,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         <div className="flex flex-wrap items-center gap-2">
           {batch.line && <Button variant="outline" className="min-h-11" onClick={() => focusRow(batch.line - 1, batch.phase === "invalid-price" ? "price" : "code")}>查看第 {batch.line} 行</Button>}
           {partial.length > 0 && <Button className="min-h-11 flex-1" onClick={() => saveQueue(true)}><Save />先保存有效的 {partial.length} 行</Button>}
-          <Button className={partial.length ? "hidden" : "min-h-11 flex-1"} data-save-state={batch.phase} data-blocking-row={batch.line} aria-describedby={batch.hint ? "shelf-save-hint" : undefined} disabled={batch.phase !== "ready"} onClick={() => saveQueue()}><Save />{busy === "save" ? "正在保存…" : "全部保存"}</Button>
+          <GlassButton size="lg" pull={false} material="tinted" className={`${partial.length ? "hidden" : ""} min-h-11 flex-1 bg-primary text-primary-foreground`} data-save-state={batch.phase} data-blocking-row={batch.line} aria-describedby={batch.hint ? "shelf-save-hint" : undefined} disabled={batch.phase !== "ready"} onClick={() => saveQueue()}><Save />{busy === "save" ? "正在保存…" : "全部保存"}</GlassButton>
         </div>
       </div>
     </section>
