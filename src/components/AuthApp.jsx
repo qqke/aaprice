@@ -139,8 +139,8 @@ export default function AuthApp() {
   const [title, description, submitLabel, toggleLabel] = copy[mode]
   return (
     <AppShell session={session} profile={profile}>
-      <section className="mx-auto max-w-lg px-4 py-10 pb-24 sm:px-6 sm:py-16">
-        <div className="app-enter rounded-2xl border bg-card p-6 shadow-sm sm:p-8">
+      <section className="mx-auto max-w-lg px-4 py-8 pb-28 sm:px-6 sm:py-14">
+        <div className="app-enter glass-surface rounded-[1.75rem] border p-6 sm:p-9">
           {sessionLoading ? <div className="flex min-h-64 items-center justify-center text-muted-foreground"><LoaderCircle className="mr-2 animate-spin" /> 读取会话</div> : session && mode === "login" ? (
             <div className="flex min-h-64 flex-col justify-between">
               <div><Badge className="gap-1"><CheckCircle2 className="size-3" /> 已登录</Badge><h2 className="mt-5 text-2xl font-semibold">{profile?.full_name || session.user.email}</h2><p className="mt-2 text-muted-foreground">角色：{profile?.role || "user"}</p></div>
@@ -156,7 +156,7 @@ export default function AuthApp() {
                 {mode !== "reset" && <Turnstile key={mode} onToken={setCaptchaToken} />}
                 {status && <p className={`rounded-xl border px-4 py-3 text-sm ${statusType === "error" ? "border-destructive/25 bg-destructive/5 text-destructive" : statusType === "success" ? "border-primary/25 bg-primary/5 text-foreground" : "bg-muted"}`} role={statusType === "error" ? "alert" : "status"} aria-live="polite">{status}</p>}
               </div>
-              <Button type="submit" className="mt-6 w-full" disabled={loading}>{loading ? <LoaderCircle className="animate-spin" /> : mode === "register" ? <UserPlus /> : <Mail />}{loading ? mode === "login" ? "正在登录" : "正在处理" : submitLabel}</Button>
+              <Button type="submit" className="mt-6 min-h-12 w-full rounded-xl" disabled={loading}>{loading ? <LoaderCircle className="animate-spin" /> : mode === "register" ? <UserPlus /> : <Mail />}{loading ? mode === "login" ? "正在登录" : "正在处理" : submitLabel}</Button>
               {mode === "register" && <p className="mt-3 text-xs leading-5 text-muted-foreground">注册即表示你已阅读<a className="mx-1 font-medium text-foreground underline underline-offset-4" href={appPath("/privacy/")}>隐私与数据说明</a>及<a className="ml-1 font-medium text-foreground underline underline-offset-4" href={appPath("/disclosure/")}>服务说明</a>。</p>}
               <div className="mt-4 flex flex-wrap justify-between gap-2"><Button type="button" variant="ghost" size="sm" disabled={loading} onClick={() => switchMode(mode === "login" ? "register" : "login")}>{toggleLabel}</Button>{mode === "login" && <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={() => switchMode("resetRequest")}>忘记密码</Button>}</div>
             </form>
