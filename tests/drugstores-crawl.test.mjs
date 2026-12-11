@@ -1,8 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { buildImportSql, deduplicateProducts, parseProduct, parseStore, parseWelciaStore, robotsAllow, validJan } from "../scripts/crawl-drugstores.mjs"
+import { buildImportSql, deduplicateProducts, main, parseProduct, parseStore, parseWelciaStore, robotsAllow, sources, validJan } from "../scripts/crawl-drugstores.mjs"
 
 const tsuruha = `<span itemprop="name">クリーム (60g)</span>
 <dt>商品番号(JANコード)</dt><dd>4901234210127</dd>
@@ -14,6 +18,101 @@ const mk = `<script type="application/ld+json">${JSON.stringify({ "@type": "Prod
 <big>JANコード</big></dt><dd><big>4901301419989</big></dd><input name="price_tax_included" value="525">`
 const tsUrl = "https://shop.tsuruha.co.jp/4901234210127.html"
 const mkUrl = "https://www.matsukiyococokara-online.com/store/catalog/product/view/id/4901301419989"
+
+const mkCatalog = `${sources.matsukiyo.base}/store/catalogsearch/result`
+const mkRobots = `${sources.matsukiyo.base}/robots.txt`
+const mkSitemap = `${sources.matsukiyo.base}/sitemap_map.xml`
+const mkTsuruhaUrl = mkUrl.replace("4901301419989", "4901234210127")
+const mkListing = { [mkCatalog]: `<a href="${mkUrl}">test</a>`, [mkTsuruhaUrl]: mk.replace("4901301419989", "4901234210127") }
+
+async function crawlFixture(t, { selected = "tsuruha,matsukiyo", blocked, partial = true, stores = 0, extra = {} }) {
+  const out = await mkdtemp(join(tmpdir(), "aaprice-crawl-"))
+  t.after(() => rm(out, { recursive: true, force: true }))
+  const cache = join(out, "cache")
+  await mkdir(cache)
+  const robots = "User-agent: *\nDisallow:"
+  const physical = "https://shop.tsuruha-g.com"
+  const fixtures = {
+    ...Object.fromEntries(selected.split(",").map((id) => [`${sources[id].base}/robots.txt`, robots])),
+    [sources.tsuruha.base]: `<a href="${tsUrl}">test</a>`,
+    [tsUrl]: tsuruha,
+    [`${physical}/robots.txt`]: robots,
+    [`${physical}/sitemap.xml`]: `<loc>${physical}/part.xml</loc>`,
+    [`${physical}/part.xml`]: `<loc>${physical}/123</loc>`,
+    [`${physical}/123`]: `<address>東京都新宿区1-2</address><script type="application/ld+json">{"@graph":[{"@type":"Pharmacy","name":"ツルハドラッグ テスト店","address":{"addressRegion":"東京都","addressLocality":"新宿区"},"geo":{"latitude":35.69,"longitude":139.70}}]}</script>`,
+    ...extra,
+  }
+  for (const [url, html] of Object.entries(fixtures)) {
+    if (url === blocked) continue
+    const file = createHash("sha256").update(url).digest("hex") + ".json"
+    await writeFile(join(cache, file), JSON.stringify({ url, html, collectedAt: new Date().toISOString() }))
+  }
+  const requests = []
+  const mockFetch = async (url) => {
+    requests.push(url)
+    assert.equal(url, blocked, "unexpected HTTP request; no network is used")
+    return new Response(null, { status: 403 })
+  }
+  const args = [`--sources=${selected}`, "--limit=2", `--stores=${stores}`, "--welcia-stores=0", `--out=${out}`]
+  if (partial) args.push("--allow-partial")
+  return { run: () => main(args, mockFetch), requests, read: async (file) => JSON.parse(await readFile(join(out, `${file}.json`), "utf8")) }
+}
+
+test("a catalog 403 still saves other sources' product and store results", async (t) => {
+  const run = await crawlFixture(t, { blocked: mkCatalog, stores: 1 })
+  await run.run()
+  assert.deepEqual(run.requests, [mkCatalog])
+  const report = await run.read("report")
+  assert.deepEqual(report.failures, [{ source: "matsukiyo", reason: `HTTP 403: ${mkCatalog}` }])
+  assert.equal(report.sources.tsuruha.eligible, 1)
+  assert.equal(report.databaseApplied, false)
+  assert.equal((await run.read("products"))[0].priceYen, 599)
+  assert.equal((await run.read("stores"))[0].id, "tsuruha-group-123")
+})
+
+test("a denied robots request stops that source before the catalog", async (t) => {
+  const run = await crawlFixture(t, { blocked: mkRobots })
+  await run.run()
+  assert.deepEqual(run.requests, [mkRobots])
+  assert.deepEqual((await run.read("report")).failures, [{ source: "matsukiyo", reason: `HTTP 403: ${mkRobots}` }])
+})
+
+test("other source failures keep their own name in the consolidated report", async (t) => {
+  const blocked = sources.welcia.base
+  const run = await crawlFixture(t, { selected: "tsuruha,welcia", blocked })
+  await run.run()
+  assert.deepEqual(run.requests, [blocked])
+  assert.deepEqual((await run.read("report")).failures, [{ source: "welcia", reason: `HTTP 403: ${blocked}` }])
+})
+
+test("a product 403 stops Matsukiyo before physical store discovery", async (t) => {
+  const run = await crawlFixture(t, { blocked: mkUrl, stores: 1, extra: mkListing })
+  await run.run()
+  assert.deepEqual(run.requests, [mkUrl])
+  assert.deepEqual((await run.read("report")).failures, [{ source: "matsukiyo", url: mkUrl, reason: `HTTP 403: ${mkUrl}` }])
+})
+
+test("a sitemap 403 is reported without losing the already collected result", async (t) => {
+  const run = await crawlFixture(t, { blocked: mkSitemap, stores: 1, extra: { ...mkListing, [mkUrl]: mk } })
+  await run.run()
+  assert.deepEqual(run.requests, [mkSitemap])
+  assert.deepEqual((await run.read("report")).failures, [{ source: "matsukiyo-physical", reason: `HTTP 403: ${mkSitemap}` }])
+  assert.equal((await run.read("report")).sources.tsuruha.eligible, 1)
+})
+
+test("partial mode still fails when no requested source returns usable rows", async (t) => {
+  const run = await crawlFixture(t, { selected: "matsukiyo", blocked: mkCatalog })
+  await assert.rejects(run.run(), /No usable product or physical store results/)
+  assert.deepEqual(run.requests, [mkCatalog])
+  assert.deepEqual(await run.read("products"), [])
+  assert.equal((await run.read("report")).failures[0].source, "matsukiyo")
+})
+
+test("strict mode saves the report and still fails when a selected source is missing", async (t) => {
+  const run = await crawlFixture(t, { blocked: mkCatalog, partial: false })
+  await assert.rejects(run.run(), /No usable product rows from: matsukiyo/)
+  assert.equal((await run.read("report")).sources.tsuruha.eligible, 1)
+})
 
 test("explicit import requires server configuration before reading or applying SQL", () => {
   const result = spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/crawl-drugstores.mjs", import.meta.url)), "--import=missing.sql"], {
