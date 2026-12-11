@@ -21,7 +21,7 @@ import {
   X,
 } from "lucide-react"
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
-import { Popover as PopoverPrimitive } from "radix-ui"
+import { GlassPopover, GlassPopoverTrigger, GlassPopoverContent, GlassPopoverTitle, GlassPopoverClose } from "@/components/liquid-glass/glass-popover"
 import { SiteHeader } from "@/components/AppShell.jsx"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -709,23 +709,21 @@ export default function CompareApp({ initialScan = false }) {
             <div className="mb-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="mr-auto text-lg font-semibold" aria-live="polite">{catalogLoading ? "正在加载商品" : catalogError ? "商品加载失败" : `已显示 ${filtered.length}${catalogHasMore ? "+" : ""} 件商品`}</h2>
-                <PopoverPrimitive.Root open={filtersOpen} onOpenChange={setFiltersOpen}>
-                  <PopoverPrimitive.Trigger asChild>
-                    <button ref={filterToggle} type="button" className="glass-filter-trigger flex min-h-11 items-center gap-2 rounded-full px-4 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`筛选与排序${activeFilters.length ? `，已选 ${activeFilters.length} 项` : ""}`}><SlidersHorizontal className="size-4" />筛选与排序{activeFilters.length > 0 && <span className="glass-filter-count">{activeFilters.length}</span>}<ChevronDown className={`size-4 transition-transform ${filtersOpen ? "rotate-180" : ""}`} /></button>
-                  </PopoverPrimitive.Trigger>
-                  <PopoverPrimitive.Portal>
-                    <PopoverPrimitive.Content side="bottom" align="end" sideOffset={10} collisionPadding={12} className="glass-filter-panel z-50 w-[min(400px,calc(100vw-24px))] max-h-[min(72dvh,640px)] overflow-y-auto rounded-[26px] p-5 text-foreground outline-none" aria-label="筛选与排序" onOpenAutoFocus={(event) => event.preventDefault()}>
-                      <div className="flex items-center justify-between gap-3"><h3 className="text-base font-semibold">筛选与排序</h3>{activeFilters.length > 0 && <Button variant="ghost" size="sm" onClick={resetFilters}>重置</Button>}</div>
+                <GlassPopover open={filtersOpen} onOpenChange={setFiltersOpen} tempo="quick">
+                  <GlassPopoverTrigger ref={filterToggle} type="button" className="min-h-12 px-4" aria-label={`筛选与排序${activeFilters.length ? `，已选 ${activeFilters.length} 项` : ""}`}><SlidersHorizontal className="size-4" />筛选与排序{activeFilters.length > 0 && <span className="glass-filter-count">{activeFilters.length}</span>}<ChevronDown className={`size-4 transition-transform ${filtersOpen ? "rotate-180" : ""}`} /></GlassPopoverTrigger>
+                  
+                    <GlassPopoverContent over="edge" side="bottom" align="end" className="z-50 w-[min(400px,calc(100vw-24px))] max-h-[min(72dvh,640px)] overflow-y-auto p-5">
+                      <div className="flex items-center justify-between gap-3"><GlassPopoverTitle>筛选与排序</GlassPopoverTitle>{activeFilters.length > 0 && <Button variant="ghost" size="sm" onClick={resetFilters}>重置</Button>}</div>
                       <div className="mt-5 space-y-5">
                         <div><p className="text-sm font-medium">商品分类</p><div className="mt-3 flex flex-wrap gap-2">{segments.map((item) => <Button key={item} variant={segment === item ? "default" : "outline"} size="sm" onClick={() => setSegment(item)} aria-pressed={segment === item} className="max-w-full truncate">{item}</Button>)}</div></div>
                         <div><label className="block text-sm font-medium" htmlFor="brand-filter">品牌 / 厂商</label><select id="brand-filter" className="mt-2 h-11 w-full min-w-0 rounded-lg border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" value={brand} onChange={(event) => setBrand(event.target.value)}><option value="">全部品牌 / 厂商</option>{brands.map((item) => <option key={item} value={item}>{item}</option>)}</select></div>
                         {hasCatalogPrices && <div><div className="flex items-center justify-between gap-3"><label htmlFor="budget-filter" className="text-sm font-medium">最高预算</label><span className="font-mono text-sm">{budget === MAX_PRICE ? "不限" : formatPrice(budget)}</span></div><input id="budget-filter" type="range" aria-valuetext={budget === MAX_PRICE ? "不限" : formatPrice(budget)} value={budget} onChange={(event) => setBudget(event.target.valueAsNumber)} min={MIN_PRICE} max={MAX_PRICE} step={100} className="mt-2 h-11 w-full cursor-pointer accent-primary" /></div>}
                         <div><label htmlFor="sort" className="mb-2 block text-sm font-medium">结果排序</label><select id="sort" value={sort} onChange={(event) => setSort(event.target.value)} className="h-11 w-full rounded-lg border bg-background px-3 text-sm"><option value="score">默认顺序</option><option value="price" disabled={!hasCatalogPrices}>最低价优先</option>{hasUnitPrices && <option value="unit">单位价优先</option>}{hasPriceDifferences && <option value="saving">差价最大</option>}{hasStoreDistances && <option value="distance">离我最近</option>}</select></div>
                       </div>
-                      <PopoverPrimitive.Close asChild><Button className="mt-6 w-full">查看 {filtered.length} 件商品</Button></PopoverPrimitive.Close>
-                    </PopoverPrimitive.Content>
-                  </PopoverPrimitive.Portal>
-                </PopoverPrimitive.Root>
+                      <GlassPopoverClose variant="solid" className="mt-6 w-full">查看 {filtered.length} 件商品</GlassPopoverClose>
+                    </GlassPopoverContent>
+                  
+                </GlassPopover>
               </div>
               {activeFilters.length > 0 && <div role="group" aria-label="已选条件" className="mt-3 flex flex-wrap items-center gap-2">
                 {activeFilters.map(({ key, label, clear }) => <Button key={key} size="sm" variant="secondary" onClick={() => { clear(); filterToggle.current?.focus() }} aria-label={`移除条件：${label}`} className="max-w-full rounded-full"><span className="truncate">{label}</span><X /></Button>)}
