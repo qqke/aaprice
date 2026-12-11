@@ -22,6 +22,7 @@ import {
 } from "lucide-react"
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { GlassPopover, GlassPopoverTrigger, GlassPopoverContent, GlassPopoverTitle, GlassPopoverClose } from "@/components/liquid-glass/glass-popover"
+import { GlassButton } from "@/components/liquid-glass/glass-button"
 import { SiteHeader } from "@/components/AppShell.jsx"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -694,7 +695,7 @@ export default function CompareApp({ initialScan = false }) {
               <h1 className="text-2xl font-bold leading-tight tracking-tight sm:text-4xl">日本药妆比价</h1>
               <div role="search" aria-label="商品目录" className="search-shell mt-4 flex gap-1 rounded-2xl border bg-card p-1.5 shadow-sm sm:gap-2">
                 <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} id="product-search" type="search" maxLength={300} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="商品名、品牌或 JAN" aria-label="搜索商品" className={`h-12 border-0 bg-transparent pl-10 text-base shadow-none focus-visible:ring-0 ${query ? "pr-14" : "pr-3"}`} />{query && <Button variant="ghost" size="icon" onClick={clearSearch} className="absolute right-0 top-1/2 size-11 -translate-y-1/2" aria-label="清除搜索"><X /></Button>}</div>
-                <Button type="button" variant="secondary" className="min-h-12 shrink-0 rounded-xl px-3" onClick={openScanner} aria-label="扫码查商品"><ScanLine /><span className="hidden sm:inline">扫码</span></Button>
+                <GlassButton type="button" material="tinted" pull={false} className="min-h-12 shrink-0 rounded-xl bg-[#baf0dc] px-3 text-[#153941]" onClick={openScanner} aria-label="扫码查商品"><ScanLine /><span className="hidden sm:inline">扫码</span></GlassButton>
               </div>
             </div>
             <div className="catalog-location">
@@ -744,7 +745,7 @@ export default function CompareApp({ initialScan = false }) {
       {selectedProducts.length > 0 && (
         <div className="catalog-actions fixed inset-x-3 bottom-[max(.75rem,env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-md items-center justify-between gap-2 rounded-xl border bg-popover p-2 shadow-lg">
             <p role="status" className="pl-2 text-sm font-medium">已选 {selectedProducts.length} 件</p>
-            <Button id="view-compare" className="min-h-11 px-3" onClick={() => setCompareOpen(true)}>查看清单<ChevronRight className="max-[360px]:hidden" /></Button>
+            <GlassButton id="view-compare" material="tinted" pull={false} className="min-h-11 bg-primary px-4 text-primary-foreground" onClick={() => setCompareOpen(true)}>查看清单<ChevronRight className="max-[360px]:hidden" /></GlassButton>
         </div>
       )}
 
