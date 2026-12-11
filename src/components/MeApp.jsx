@@ -356,13 +356,13 @@ export default function MeApp() {
       <section className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8">
         {status && <div className="mb-6 rounded-2xl border bg-card px-4 py-3 text-sm shadow-sm" role="status">{status}</div>}
 
-        <div className="app-enter grid grid-cols-3 gap-2 border-b pb-5 sm:gap-4 sm:pb-8">
-          {[["积分余额", credit?.balance ?? 0], ["已加载记录", logs.length], ["收藏", favorites.length]].map(([label, value]) => <div key={label} className="border-l-2 border-primary/25 pl-3 py-2 sm:pl-5"><p className="text-sm text-muted-foreground">{label}</p><p className="mt-1 font-mono text-2xl font-semibold">{value}</p></div>)}
+        <div className="app-enter grid grid-cols-3 gap-2 rounded-2xl border bg-card p-3 sm:gap-4 sm:p-5">
+          {[["积分余额", credit?.balance ?? 0], ["已加载记录", logs.length], ["收藏", favorites.length]].map(([label, value]) => <div key={label} className="min-w-0 rounded-xl bg-muted/50 px-2 py-3 sm:px-5"><p className="text-sm text-muted-foreground">{label}</p><p className="mt-1 font-mono text-2xl font-semibold">{value}</p></div>)}
         </div>
 
         {(task || needsCredits || recentViews.length > 1) && <div className="flex flex-wrap items-center justify-between gap-3 border-b py-4 text-sm"><p>{task ? "你有一项进行中的补价任务。" : needsCredits ? "查价积分不足，可通过补价任务获得积分。" : "继续比较最近浏览的商品。"}</p>{task || needsCredits ? <Button asChild size="sm" variant="outline"><a href="#price-tasks">{task ? "继续任务" : "获取积分"}</a></Button> : <Button size="sm" variant="outline" onClick={() => setDataTab("recent")}>查看最近浏览</Button>}</div>}
 
-        <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] lg:items-start">
+        <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] lg:items-start">
           <section className={`${panelClass} min-w-0`}>
             <div className="flex gap-2 overflow-x-auto pb-2" role="tablist" aria-label="个人数据分类">{dataTabs.map(([value, label, count], index) => <Button key={value} id={`account-tab-${value}`} role="tab" tabIndex={dataTab === value ? 0 : -1} onKeyDown={(event) => moveDataTab(event, index)} aria-selected={dataTab === value} aria-controls={`account-panel-${value}`} size="sm" variant={dataTab === value ? "default" : "ghost"} className="shrink-0 rounded-full" onClick={() => setDataTab(value)}>{label}<span className="font-mono text-xs opacity-70">{count}</span></Button>)}</div>
             <div id={`account-panel-${dataTab}`} role="tabpanel" tabIndex={0} aria-labelledby={`account-tab-${dataTab}`} key={dataTab} className="app-enter mt-6">
