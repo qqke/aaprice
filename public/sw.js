@@ -1,3 +1,4 @@
+// Refresh the cached standalone glass page on worker installation.
 const cacheName = "lowprice-offline-v1-" + self.registration.scope
 const offlineUrl = new URL("offline.html", self.registration.scope).href
 const assetsRoot = new URL("_astro/", self.registration.scope).href

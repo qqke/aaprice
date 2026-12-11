@@ -1,3 +1,4 @@
+import { GlassAction } from "@/components/ui/button"
 import { useEffect, useState } from "react"
 import { Moon, ScanLine, Search, ShieldCheck, Sun, UserRound } from "lucide-react"
 
@@ -18,7 +19,7 @@ function ThemeButton() {
 function NavAction({ icon: Icon, label, name = label, href, onClick, current, primary }) {
   const props = { className: primary ? "app-tab app-tab-scan" : "app-tab", "aria-label": name, "aria-current": current ? "location" : undefined }
   const content = <><Icon aria-hidden="true" /><span>{label}</span></>
-  return href ? <a {...props} href={href}>{content}</a> : <button {...props} type="button" onClick={onClick}>{content}</button>
+  return href ? <GlassAction asChild><a {...props} href={href}>{content}</a></GlassAction> : <GlassAction {...props} type="button" onClick={onClick}>{content}</GlassAction>
 }
 
 export function SiteHeader({ session, isAdmin, catalogHref = appPath("/"), onSearch, onScan, onLogin, showLogin = true, section }) {

@@ -23,7 +23,7 @@ export function Badge({ className, variant = "default", asChild = false, ...prop
 
   return (
     <Comp
-      data-slot="badge"
+      data-slot="badge" data-glass-chip=""
       data-variant={variant}
       className={cn(base, variants[variant], className)}
       {...props}

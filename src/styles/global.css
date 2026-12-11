@@ -593,3 +593,66 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .product-card, .app-frame [data-slot="button"] { transform: none !important; }
 }
+
+/* Shared controls, including portals and the standalone documents. */
+.glass-field {
+  display: inline-flex;
+  width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+  border-radius: 1rem;
+  background: var(--app-glass);
+}
+.glass-field:focus-within { outline: 2px solid var(--ring); outline-offset: 2px; }
+.glass-field > input[data-slot="input"] { background: transparent; border-radius: inherit; }
+.search-shell .glass-field { background: white; color: #16323b; }
+.search-shell .glass-field input { background: transparent; }
+.search-shell .glass-field:focus-within { outline: none; }
+.search-shell:focus-within { outline: 3px solid #7fe6cf; outline-offset: 3px; }
+[data-action][data-slot="button"]:not([data-variant="link"]),
+[data-glass-chip], [role="tablist"] [role="tab"] {
+  border-radius: 999px;
+  box-shadow: inset 0 1px #ffffff38, inset 0 -1px #061f3012;
+}
+[data-action][data-variant="outline"], [data-glass-chip][data-variant="outline"],
+[role="tablist"], .legal-glass, .legal-glass ~ main > header,
+body:not(:has(.app-frame)) main > div.max-w-xl {
+  background: var(--app-glass);
+  backdrop-filter: blur(18px) saturate(145%);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px var(--app-shine), 0 12px 38px #123a4710;
+}
+[role="tablist"] { border-radius: 1.4rem; padding: .35rem; gap: .25rem; }
+[role="tablist"] [role="tab"][aria-selected="true"] { background: var(--primary); color: var(--primary-foreground); }
+[data-action]:focus-visible, summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+:is(.app-frame,[role="dialog"],[data-slot="dialog-content"]) :is(select,textarea) {
+  border-radius: 1rem;
+  border: 1px solid var(--input);
+  background-color: var(--app-glass);
+  box-shadow: inset 0 1px var(--app-shine);
+}
+select option { background: var(--card); color: var(--foreground); }
+input:is([type="checkbox"],[type="range"]) { accent-color: var(--primary); }
+input[type="checkbox"] { inline-size: 1.15rem; block-size: 1.15rem; }
+.app-frame :is(details,section,article,div).border.bg-card:not(.product-card,[data-glass-host]) {
+  border-radius: 1.35rem;
+  background: var(--app-glass);
+  box-shadow: inset 0 1px var(--app-shine), 0 8px 28px #123a4709;
+}
+.legal-glass div > a:last-child, body:not(:has(.app-frame)) main a.bg-primary {
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+body:not(:has(.app-frame)) main > div.max-w-xl, .legal-glass ~ main > header {
+  border-radius: 2rem;
+  padding: clamp(1.25rem,5vw,3rem);
+}
+.legal-glass ~ main h1 { font-size: clamp(2rem,5vw,4rem); letter-spacing: -.05em; }
+@media (min-width:640px) and (max-width:1023px) {
+  .app-nav { background: #112d37ed; color: white; }
+  .app-nav .app-tab:not([aria-current], :hover, .app-tab-scan) { color: #d2e6e6; }
+}
+
+.legal-glass ~ main section { border-color: var(--border); padding-block: 1.25rem; }
+[role="status"].fixed.bg-popover { background: var(--app-glass); backdrop-filter: blur(24px); border-radius: 1.5rem; }

@@ -1,3 +1,4 @@
+import { GlassLayer } from "@/components/liquid-glass/glass-layer"
 import * as React from "react"
 import { Slot } from "radix-ui"
 
@@ -28,15 +29,23 @@ type Props = React.ComponentProps<"button"> & {
 }
 
 export function Button({ className, variant = "default", size = "default", asChild = false, ...props }: Props) {
+  return <GlassAction asChild={asChild} data-slot="button" data-variant={variant} data-size={size}
+    className={cn(base, variants[variant], sizes[size], className)} {...props} />
+}
+
+// Keep native submit, ref and link semantics. Only interactive hosts need live optics.
+export function GlassAction({ asChild = false, children, ...props }: React.ComponentProps<"button"> & { asChild?: boolean }) {
+  const [active, setActive] = React.useState(false)
   const Comp = asChild ? Slot.Root : "button"
 
   return (
-    <Comp
-      data-slot="button"
-      data-variant={variant}
-      data-size={size}
-      className={cn(base, variants[variant], sizes[size], className)}
-      {...props}
-    />
+    <Comp {...props} data-glass-host="" data-action=""
+      onPointerEnter={event => { setActive(true); props.onPointerEnter?.(event) }}
+      onPointerLeave={event => { setActive(false); props.onPointerLeave?.(event) }}
+      onFocus={event => { setActive(true); props.onFocus?.(event) }}
+      onBlur={event => { setActive(false); props.onBlur?.(event) }}>
+      {active && <GlassLayer material="tinted" pull={false} />}
+      <Slot.Slottable>{children}</Slot.Slottable>
+    </Comp>
   )
 }

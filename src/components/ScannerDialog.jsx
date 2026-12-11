@@ -1,3 +1,4 @@
+import { GlassAction } from "@/components/ui/button"
 import SaveNotice from "@/components/SaveNotice"
 import { barcodeForms } from "@/lib/gtin.mjs"
 import {
@@ -441,7 +442,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
       <DialogContent className="scanner-dialog" showCloseButton={false} onCloseAutoFocus={(event) => { event.preventDefault(); document.getElementById("product-search")?.focus() }}>
         <SaveNotice notice={notice} />
         <DialogHeader className="scanner-header">
-          <DialogClose asChild><button type="button" className="scanner-close" aria-label="关闭扫码"><X /></button></DialogClose>
+          <DialogClose asChild><GlassAction type="button" className="scanner-close" aria-label="关闭扫码"><X /></GlassAction></DialogClose>
           <DialogTitle className="text-lg font-medium">{draft ? "补录商品" : missingCode ? "查询结果" : manualOpen ? "手动输入" : "扫一扫"}</DialogTitle>
           <span className="w-11" aria-hidden="true" />
           <DialogDescription className="sr-only">扫描商品条形码，或从相册选择图片识别商品。管理员还可扫描价签入库。</DialogDescription>
@@ -458,23 +459,23 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
           <video ref={videoRef} muted playsInline className="absolute inset-0 h-full w-full object-cover" aria-label="条码扫描相机预览" />
           <canvas ref={canvasRef} className="hidden" aria-hidden="true" />
           <div ref={viewfinderRef} className="scanner-viewfinder" aria-hidden="true"><span /><span /><span /><span />{scanning && <div className="scanner-line" />}</div>
-          {cameraAvailable && !scanning && !cameraStarting && !lookingUp && !readingImage && <button type="button" className="scanner-start" onClick={startCamera} disabled={submitting}><Camera className="size-8" /><span>启动相机</span></button>}
+          {cameraAvailable && !scanning && !cameraStarting && !lookingUp && !readingImage && <GlassAction type="button" className="scanner-start" onClick={startCamera} disabled={submitting}><Camera className="size-8" /><span>启动相机</span></GlassAction>}
           {(cameraStarting || readingImage || lookingUp) && <div className="scanner-progress"><LoaderCircle className="size-7 animate-spin" /><span>{cameraStarting ? "正在启动相机" : readingImage ? "正在识别图片" : "正在查询商品"}</span></div>}
           {cameraAvailable && <p className="scanner-hint">{enableOcr ? "对准价签条码，同时拍入上方价格" : "将商品条形码放入框内，即可自动扫描"}</p>}
         </div>}
         {status && <p className="scanner-status" role="status" aria-live="polite">{status}</p>}
         {!manualOpen && !missingCode && !draft && <div className="scanner-actions">
-          <button type="button" className={cameraAvailable ? undefined : "bg-primary text-primary-foreground"} onClick={() => { stopCamera(); setStatus(""); setManualOpen(true) }} disabled={lookingUp || submitting || readingImage}><Keyboard /><span>手动输入</span></button>
-          {scanning && <button type="button" onClick={stopCamera} aria-label="暂停扫描" disabled={lookingUp || submitting || readingImage}><ScanLine /><span>暂停</span></button>}
-          {torchAvailable && <button type="button" onClick={toggleTorch} aria-label={torchOn ? "关闭手电筒" : "开启手电筒"} aria-pressed={torchOn}><Flashlight /><span>{torchOn ? "关闭补光" : "补光"}</span></button>}
-          <button type="button" onClick={() => { stopCamera(); imageInputRef.current?.click() }} disabled={lookingUp || submitting || readingImage}><ImagePlus /><span>相册</span></button>
+          <GlassAction type="button" className={cameraAvailable ? undefined : "bg-primary text-primary-foreground"} onClick={() => { stopCamera(); setStatus(""); setManualOpen(true) }} disabled={lookingUp || submitting || readingImage}><Keyboard /><span>手动输入</span></GlassAction>
+          {scanning && <GlassAction type="button" onClick={stopCamera} aria-label="暂停扫描" disabled={lookingUp || submitting || readingImage}><ScanLine /><span>暂停</span></GlassAction>}
+          {torchAvailable && <GlassAction type="button" onClick={toggleTorch} aria-label={torchOn ? "关闭手电筒" : "开启手电筒"} aria-pressed={torchOn}><Flashlight /><span>{torchOn ? "关闭补光" : "补光"}</span></GlassAction>}
+          <GlassAction type="button" onClick={() => { stopCamera(); imageInputRef.current?.click() }} disabled={lookingUp || submitting || readingImage}><ImagePlus /><span>相册</span></GlassAction>
         </div>}
         <input ref={imageInputRef} type="file" accept="image/*" className="hidden" aria-label="选择条码图片" onChange={selectImage} disabled={lookingUp || submitting || readingImage} />
         {manualOpen && !missingCode && !draft && <form className="scanner-panel" onSubmit={(event) => { event.preventDefault(); lookup(manualCode) }}>
           <label htmlFor="manual-jan" className="block text-lg font-medium">输入商品条码</label>
           <p id="manual-jan-help" className="mt-2 text-sm text-muted-foreground">输入包装条码下方的 8 位或 12–14 位数字。</p>
           <div className="relative mt-5"><Input ref={manualInputRef} id="manual-jan" className="pr-12 text-base" value={manualCode} onChange={(event) => { setManualCode(event.target.value); setManualError("") }} inputMode="numeric" autoComplete="off" enterKeyHint="search" aria-invalid={Boolean(manualError)} aria-describedby={`manual-jan-help${manualError ? " manual-jan-error" : ""}`} placeholder="例如 4901234567894" disabled={lookingUp || submitting || readingImage} />
-            {manualCode && <button type="button" className="scanner-clear" aria-label="清空条码" disabled={lookingUp || submitting || readingImage} onClick={() => { setManualCode(""); setManualError(""); manualInputRef.current?.focus() }}><X className="size-5" /></button>}
+            {manualCode && <GlassAction type="button" className="scanner-clear" aria-label="清空条码" disabled={lookingUp || submitting || readingImage} onClick={() => { setManualCode(""); setManualError(""); manualInputRef.current?.focus() }}><X className="size-5" /></GlassAction>}
           </div>
           {manualError && <p id="manual-jan-error" className="mt-2 text-sm text-amber-300" role="alert">{manualError}</p>}
           <GlassButton type="submit" material="tinted" size="lg" pull={false} className="mt-4 w-full bg-primary text-primary-foreground" disabled={lookingUp || submitting || readingImage}>{lookingUp && <LoaderCircle className="animate-spin" />}{lookingUp ? "查询中" : "查询商品"}</GlassButton>
