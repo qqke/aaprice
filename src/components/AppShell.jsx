@@ -64,8 +64,8 @@ export default function AppShell({ children, eyebrow, title, description, sessio
       <SiteHeader session={session} isAdmin={profile?.role === "admin"} />
       <main id="main-content" tabIndex={-1}>
         {(title || eyebrow) && (
-          <section className="app-enter mx-auto max-w-[1200px] px-4 py-4 sm:px-6 lg:px-8 lg:py-8">
-            <div className="grid gap-3 rounded-2xl border bg-card p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+          <section className="app-enter mx-auto max-w-[1200px] px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
+            <div className="page-heading grid gap-3 rounded-[1.75rem] border p-5 sm:p-7 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
               <div className="min-w-0 max-w-5xl">
                 {eyebrow && <p className="text-xs font-semibold tracking-[0.08em] text-primary">{eyebrow}</p>}
                 {title && <h1 className="mt-1 break-words text-2xl font-semibold leading-tight tracking-[-0.035em] sm:text-3xl">{title}</h1>}
