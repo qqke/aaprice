@@ -288,7 +288,7 @@ export default function ProductApp() {
 
   return (
     <AppShell title={<span className="flex items-center gap-4"><span aria-hidden="true" className="block size-20 shrink-0 overflow-hidden rounded-xl border bg-white lg:hidden"><ProductImage src={product.image} alt={product.name} width="80" height="80" sizes="80px" className="h-full w-full object-contain p-2" /></span><span>{product.name}</span></span>} description={[product.maker, product.pack !== "规格未登记" && product.pack, product.barcode && ("JAN " + product.barcode)].filter(Boolean).join(" / ")} session={session} profile={profile} actions={<div className="flex"><Button asChild variant="ghost"><a href={appPath("/?restore=1#catalog")}><ArrowLeft /> 返回结果</a></Button></div>}>
-      <section className="mx-auto grid max-w-[1200px] gap-8 px-4 pb-32 sm:px-6 lg:grid-cols-[0.7fr_1.3fr] lg:px-8 lg:pb-24">
+      <section className="mx-auto grid max-w-[1200px] gap-5 px-4 pb-32 sm:px-6 lg:gap-8 lg:grid-cols-[0.7fr_1.3fr] lg:px-8 lg:pb-24">
         <div className="order-2 min-w-0 lg:order-1 lg:sticky lg:top-24 lg:self-start">
           <div className="app-enter overflow-hidden rounded-2xl border bg-card">
             <div className="aspect-[4/3] bg-muted"><ProductImage src={product.image} sizes="(min-width: 1024px) 40vw, 100vw" width="1200" height="900" alt={product.name} fetchPriority="high" decoding="async" className="h-full w-full bg-white object-contain p-4" /></div>
@@ -297,7 +297,7 @@ export default function ProductApp() {
           {credit && <div className="mt-4 flex items-center justify-between rounded-xl border px-4 py-3 text-sm"><span>价格查询额度</span><span className="font-mono">积分 {credit.balance ?? 0}</span></div>}
         </div>
 
-        <div className="order-1 min-w-0 space-y-8 lg:order-2">
+        <div className="order-1 min-w-0 space-y-5 lg:order-2 lg:space-y-8">
           {product.sourceRow?.needs_details && <p className="rounded-xl border bg-card px-4 py-3 text-sm" role="status">商品已登记，可先记录价格。资料待管理员完善。</p>}
           {status && <p className="rounded-xl border bg-card px-4 py-3 text-sm" role="status" aria-live="polite">{status}</p>}
           {previewError && <div className="rounded-xl border border-destructive/25 bg-destructive/5 p-4" role="alert"><p className="text-sm">价格预览暂时无法加载：{previewError}</p><Button variant="outline" className="mt-3" onClick={() => { setLoading(true); setLoadRetry((value) => value + 1) }}>重试价格预览</Button></div>}
@@ -327,7 +327,7 @@ export default function ProductApp() {
               <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={compareProduct}><Scale />加入比价</Button><Button variant="outline" className="hidden lg:inline-flex" onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} />{productFavorite ? "已收藏" : "收藏"}</Button></div>
               {commercialSection}
 
-              <details open={recordOpen} onToggle={(event) => setRecordOpen(event.currentTarget.open)} id="record-price" className="scroll-mt-24 rounded-2xl border bg-card p-6">
+              <details open={recordOpen} onToggle={(event) => setRecordOpen(event.currentTarget.open)} id="record-price" className="scroll-mt-24 rounded-2xl border bg-card p-4 sm:p-6">
                 <summary className="cursor-pointer text-lg font-semibold">{taskFlow ? "完成补价任务" : "记录价格"}</summary><div><p className="mt-2 text-sm text-muted-foreground">{taskFlow ? !form.share_to_public ? "当前仅保存私人记录，不会提交任务审核。" : requestedStoreId ? "任务门店已预选；保存时会同时提交公共价格审核。" : "选择门店并输入价格；保存时会同时提交公共价格审核。" : "只需选择门店并输入价格。"}</p></div>
                 <form onSubmit={savePrice} className="mt-6 grid gap-4 sm:grid-cols-2">
                   {priceField}
