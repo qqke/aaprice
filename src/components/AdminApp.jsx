@@ -557,11 +557,11 @@ export default function AdminApp() {
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">管理工作台</h1>
           {tab !== "shelf" && <Button variant="outline" className="min-h-11" onClick={refresh} disabled={busy || dataLoading}><RefreshCw className={dataLoading ? "animate-spin" : ""} /> 刷新</Button>}
         </header>
-        <nav className="grid grid-cols-3 gap-1 rounded-2xl border bg-muted/60 p-1 sm:grid-cols-6" role="tablist" aria-label="管理功能">
+        <nav className="admin-tabs flex gap-1 overflow-x-auto rounded-2xl border bg-card/80 p-1.5" role="tablist" aria-label="管理功能">
           {tabs.map(([value, label, Icon], i) => <button key={value} type="button" disabled={busy} id={`admin-tab-${value}`} role="tab" tabIndex={tab === value ? 0 : -1}
             aria-selected={tab === value} aria-controls={`admin-panel-${value}`}
             aria-description={value === "review" && pendingReviews > 0 ? `待审核 ${pendingReviews} 条` : undefined}
-            className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-1 text-sm font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-primary aria-selected:text-primary-foreground"
+            className="flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 text-sm font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-primary aria-selected:text-primary-foreground"
             onClick={() => setTab(value)} onKeyDown={event => {
               const target = { ArrowRight: (i+1) % tabs.length, ArrowLeft: (i+tabs.length-1) % tabs.length, Home: 0, End: tabs.length-1 }[event.key]
               if (target === undefined) return
