@@ -142,7 +142,7 @@ async function request(path, { method = "GET", query, body, token, prefer, signa
   throw lastError
 }
 
-const rpc = (name, body = {}, token = "") => request(`rpc/${name}`, { method: "POST", body, token, prefer: "return=representation" })
+const rpc = (name, body = {}, token = "", signal) => request(`rpc/${name}`, { signal, method: "POST", body, token, prefer: "return=representation" })
 const insert = (table, body, token = "") => request(table, { method: "POST", body, token, prefer: "return=representation" })
 const TELEMETRY_SESSION_KEY = "aprice:telemetry-session"
 
@@ -182,13 +182,13 @@ export function parseCommercialOfferRows(value) {
   return items
 }
 
-export async function searchProducts(term = "", limit = 30, { offset = 0, curated = false } = {}) {
+export async function searchProducts(term = "", limit = 30, { offset = 0, curated = false, signal } = {}) {
   const boundedLimit = Math.max(1, Math.min(Math.trunc(Number(limit)) || 30, 500))
   const boundedOffset = Number.isSafeInteger(Number(offset)) ? Math.max(0, Number(offset)) : 0
   const value = String(term || "").trim()
   if (!value && curated) {
-    try { return await rpc("fetch_public_ranked_products", { payload: { limit: Math.min(boundedLimit, 100), offset: boundedOffset } }) }
-    catch { /* Keep the full catalog available if discovery ranking is unavailable. */ }
+    try { return await rpc("fetch_public_ranked_products", { payload: { limit: Math.min(boundedLimit, 100), offset: boundedOffset } }, "", signal) }
+    catch (error) { if (signal?.aborted) throw error }
   }
   const query = {
     select: "*",
@@ -207,7 +207,7 @@ export async function searchProducts(term = "", limit = 30, { offset = 0, curate
     }
     query.or = `(${filters.join(",")})`
   }
-  return request("products", { query })
+  return request("products", { query, signal })
 }
 
 export async function fetchProductByBarcode(value) {
@@ -326,11 +326,11 @@ export async function fetchPublicPricePreview(productId) {
   }
 }
 
-export async function fetchPublicCatalogPricePreviews(productIds = []) {
+export async function fetchPublicCatalogPricePreviews(productIds = [], { signal } = {}) {
   if (!Array.isArray(productIds)) throw new TypeError("fetchPublicCatalogPricePreviews expects an array of productIds")
   const ids = [...new Set(productIds.map(String).filter(Boolean))].slice(0, 100)
   if (!ids.length) return {}
-  const rows = await rpc("fetch_public_catalog_price_previews", { payload: { product_ids: ids } })
+  const rows = await rpc("fetch_public_catalog_price_previews", { payload: { product_ids: ids } }, "", signal)
   return Object.fromEntries((Array.isArray(rows) ? rows : []).map((row) => [String(row.product_id), {
     minPrice: Number(row.min_price_yen),
     storeCount: Number(row.store_count) || 0,

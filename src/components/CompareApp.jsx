@@ -20,8 +20,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react"
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
-import { GlassPopover, GlassPopoverTrigger, GlassPopoverContent, GlassPopoverTitle, GlassPopoverClose } from "@/components/liquid-glass/glass-popover"
+import { memo, useCallback, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { GlassButton } from "@/components/liquid-glass/glass-button"
 import { SiteHeader } from "@/components/AppShell.jsx"
 import { Button } from "@/components/ui/button"
@@ -143,7 +142,7 @@ function LoginDialog({ open, onOpenChange, onSignedIn, priceIntent = false }) {
   )
 }
 
-function ProductCard({ product, featured, selected, selectionFull, onToggle, location, priceLoading, priceChecked, priceError, onLoadPrices, session }) {
+const ProductCard = memo(function ProductCard({ product, featured, selected, selectionFull, onToggle, location, priceLoading, priceChecked, priceError, onLoadPrices, session }) {
   const stats = getPriceStats(product)
   const closest = getClosestOffer(product, location)
   const preview = product.pricePreview
@@ -177,7 +176,7 @@ function ProductCard({ product, featured, selected, selectionFull, onToggle, loc
       </div>
     </article>
   )
-}
+})
 
 function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers, onCommercial, onRemove, onLoadPrices, priceLoading, priceChecked, priceErrors, session, onClear }) {
   const [shareStatus, setShareStatus] = useState("")
@@ -273,6 +272,22 @@ export default function CompareApp({ initialScan = false }) {
   const [segment, setSegment] = useState("全部")
   const [brand, setBrand] = useState("")
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const [filterModule, setFilterModule] = useState(null)
+  const [filterFailed, setFilterFailed] = useState(false)
+  const { GlassPopover, GlassPopoverTrigger, GlassPopoverContent, GlassPopoverTitle, GlassPopoverClose } = filterModule || {}
+  useEffect(() => {
+    if (!filtersOpen || filterModule) return
+    let cancelled = false
+    import("@/components/liquid-glass/glass-popover").then(module => {
+      if (!cancelled) setFilterModule(module)
+    }).catch(() => {
+      if (cancelled) return
+      setFiltersOpen(false)
+      setFilterFailed(true)
+    })
+    return () => { cancelled = true }
+  }, [filtersOpen, filterModule])
+
   const [budget, setBudget] = useState(MAX_PRICE)
   const [sort, setSort] = useState("score")
   const [selected, setSelected] = useState([])
@@ -453,6 +468,7 @@ export default function CompareApp({ initialScan = false }) {
     if (!supabaseConfigured || !catalogReady) return undefined
     if (restoredQuery.current === query) { restoredQuery.current = null; return undefined }
     let active = true
+    const controller = new AbortController()
     ++catalogEpoch.current
     catalogOffset.current = 0
     nextPageRequest.current = null
@@ -462,11 +478,12 @@ export default function CompareApp({ initialScan = false }) {
     setCatalogError("")
     const timer = setTimeout(async () => {
       try {
-        const rows = await searchProducts(query, 30, { curated: true })
+        const rows = await searchProducts(query, 30, { curated: true, signal: controller.signal })
+        if (!active) return
         void recordTelemetryEvent("search_completed", { query_present: Boolean(query.trim()), result_count: rows.length }).catch(() => {})
         if (active) {
           const products = rows.map(mapProductRow)
-          const previews = await fetchPublicCatalogPricePreviews(products.map(({ id }) => id)).catch(() => ({}))
+          const previews = await fetchPublicCatalogPricePreviews(products.map(({ id }) => id), { signal: controller.signal }).catch(() => ({}))
           if (!active) return
           catalogOffset.current = rows.length
           setCatalog(products.map((product) => previews[product.id] ? { ...product, pricePreview: previews[product.id] } : product))
@@ -481,17 +498,17 @@ export default function CompareApp({ initialScan = false }) {
         if (active) setCatalogLoading(false)
       }
     }, query ? 300 : 0)
-    return () => { active = false; ++catalogEpoch.current; clearTimeout(timer) }
+    return () => { active = false; controller.abort(); ++catalogEpoch.current; clearTimeout(timer) }
   }, [query, catalogRetry, catalogReady])
 
   const segments = useMemo(() => ["全部", ...new Set(catalog.map(getCatalogCategory))], [catalog])
   const brands = useMemo(() => [...new Set(catalog.map(({ maker }) => maker).filter((maker) => maker && maker !== "品牌未登记"))].toSorted(), [catalog])
   useEffect(() => { if (!catalogLoading && !catalogError && !segments.includes(segment)) setSegment("全部") }, [segments, segment, catalogLoading, catalogError])
   useEffect(() => { if (!catalogLoading && !catalogError && brand && !brands.includes(brand)) setBrand("") }, [brands, brand, catalogLoading, catalogError])
-  const hasCatalogPrices = catalog.some((product) => getCatalogPrice(product) !== null)
-  const hasUnitPrices = catalog.some((product) => product.offers.length && product.pack !== "规格未登记")
-  const hasPriceDifferences = catalog.some((product) => product.offers.length > 1)
-  const hasStoreDistances = Boolean(location) && catalog.some((product) => getClosestOffer(product, location))
+  const hasCatalogPrices = useMemo(() => catalog.some((product) => getCatalogPrice(product) !== null), [catalog])
+  const hasUnitPrices = useMemo(() => catalog.some((product) => product.offers.length && product.pack !== "规格未登记"), [catalog])
+  const hasPriceDifferences = useMemo(() => catalog.some((product) => product.offers.length > 1), [catalog])
+  const hasStoreDistances = useMemo(() => Boolean(location) && catalog.some((product) => getClosestOffer(product, location)), [catalog, location])
   useEffect(() => {
     if ((sort === "unit" && !hasUnitPrices) || (sort === "saving" && !hasPriceDifferences) || (sort === "distance" && !hasStoreDistances)) setSort("score")
   }, [sort, hasUnitPrices, hasPriceDifferences, hasStoreDistances])
@@ -502,7 +519,8 @@ export default function CompareApp({ initialScan = false }) {
     }
   }, [hasCatalogPrices, catalogLoading, catalogError])
 
-  const filtered = useMemo(() => filterProducts(catalog, { query: supabaseConfigured ? "" : query, segment, brand, maxPrice: budget === MAX_PRICE ? Infinity : budget, sort, location }), [catalog, query, segment, brand, budget, sort, location])
+  const localQuery = supabaseConfigured ? "" : query
+  const filtered = useMemo(() => filterProducts(catalog, { query: localQuery, segment, brand, maxPrice: budget === MAX_PRICE ? Infinity : budget, sort, location }), [catalog, localQuery, segment, brand, budget, sort, location])
   const selectedProducts = useMemo(() => {
     const catalogById = new Map(catalog.map((product) => [product.id, product]))
     const savedById = new Map(savedProducts.map((product) => [product.id, product]))
@@ -520,13 +538,13 @@ export default function CompareApp({ initialScan = false }) {
     sort !== "score" && { key: "sort", label: sortLabels[sort], clear: () => setSort("score") },
   ].filter(Boolean)
 
-  const toggleProduct = (id) => {
+  const toggleProduct = useCallback((id) => {
     const product = catalog.find((item) => item.id === id)
     if (product && !selected.includes(id) && selected.length < MAX_COMPARE) {
       setSavedProducts((items) => items.some((item) => item.id === id) ? items : [...items.filter((item) => selected.includes(item.id)), product])
     }
     setSelected((current) => current.includes(id) ? current.filter((productId) => productId !== id) : current.length < MAX_COMPARE ? [...current, id] : current)
-  }
+  }, [catalog, selected])
 
   const resetFilters = () => {
     setSegment("全部")
@@ -535,7 +553,7 @@ export default function CompareApp({ initialScan = false }) {
     setSort("score")
   }
 
-  const loadPrices = async (id, accessToken = session?.access_token) => {
+  const loadPrices = useCallback(async (id, accessToken = session?.access_token) => {
     if (!supabaseConfigured) return
     if (!accessToken) {
       setPendingPriceId(id)
@@ -568,7 +586,7 @@ export default function CompareApp({ initialScan = false }) {
     } finally {
       if (priceRequestRef.current.get(id) === epoch) setPriceLoading((value) => ({ ...value, [id]: false }))
     }
-  }
+  }, [session, location, selected, priceChecked])
 
   const openCommercialOffer = async (offer) => {
     if (commercialBusyRef.current) return
@@ -618,6 +636,7 @@ export default function CompareApp({ initialScan = false }) {
     setNextPageError("")
     try {
       const rows = await searchProducts(query, 30, { offset: catalogOffset.current, curated: true })
+      if (epoch !== catalogEpoch.current) return
       const products = rows.map(mapProductRow)
       const previews = await fetchPublicCatalogPricePreviews(products.map(({ id }) => id)).catch(() => ({}))
       if (epoch !== catalogEpoch.current) return
@@ -710,6 +729,13 @@ export default function CompareApp({ initialScan = false }) {
             <div className="mb-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="mr-auto text-lg font-semibold" aria-live="polite">{catalogLoading ? "正在加载商品" : catalogError ? "商品加载失败" : `已显示 ${filtered.length}${catalogHasMore ? "+" : ""} 件商品`}</h2>
+                {!filterModule ? (
+                  <Button ref={filterToggle} variant="outline" aria-haspopup="dialog" aria-busy={filtersOpen}
+                    className="min-h-12 rounded-full px-4" onClick={() => { setFilterFailed(false); setFiltersOpen(true) }}>
+                    <SlidersHorizontal />{filterFailed ? "加载失败，重试" : filtersOpen ? "加载中…" : "筛选与排序"}
+                    {activeFilters.length > 0 && <span className="glass-filter-count">{activeFilters.length}</span>}<ChevronDown />
+                  </Button>
+                ) : (
                 <GlassPopover open={filtersOpen} onOpenChange={setFiltersOpen} tempo="quick">
                   <GlassPopoverTrigger ref={filterToggle} type="button" className="min-h-12 px-4" aria-label={`筛选与排序${activeFilters.length ? `，已选 ${activeFilters.length} 项` : ""}`}><SlidersHorizontal className="size-4" />筛选与排序{activeFilters.length > 0 && <span className="glass-filter-count">{activeFilters.length}</span>}<ChevronDown className={`size-4 transition-transform ${filtersOpen ? "rotate-180" : ""}`} /></GlassPopoverTrigger>
                   
@@ -725,6 +751,7 @@ export default function CompareApp({ initialScan = false }) {
                     </GlassPopoverContent>
                   
                 </GlassPopover>
+                )}
               </div>
               {activeFilters.length > 0 && <div role="group" aria-label="已选条件" className="mt-3 flex flex-wrap items-center gap-2">
                 {activeFilters.map(({ key, label, clear }) => <Button key={key} size="sm" variant="secondary" onClick={() => { clear(); filterToggle.current?.focus() }} aria-label={`移除条件：${label}`} className="max-w-full rounded-full"><span className="truncate">{label}</span><X /></Button>)}
