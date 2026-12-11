@@ -256,8 +256,9 @@ export function deduplicateProducts(products) {
   return { unique, review: byUrl.filter((p) => !p.eligible) }
 }
 
-async function main() {
-  const args = process.argv.slice(2)
+const accessDenied = (error) => /^(?:HTTP (?:403|429):|robots\.txt disallows )/.test(error.message)
+
+export async function main(args = process.argv.slice(2), fetchPage = fetch) {
   const option = (name, fallback) => args.find((x) => x.startsWith(`--${name}=`))?.split("=").slice(1).join("=") || fallback
   const selectedSources = option("sources", Object.keys(sources).join(",")).split(",").filter(Boolean)
   if (!selectedSources.length || selectedSources.some((source) => !sources[source])) throw new Error(`Unknown price source; choose from ${Object.keys(sources).join(",")}`)
@@ -342,7 +343,7 @@ async function main() {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         lastRequest.set(host, Date.now())
-        response = await fetch(url, { headers: { "User-Agent": "AAPriceCatalog/1.0 (public product price research)" }, signal: AbortSignal.timeout(url.endsWith(".xml") ? 60000 : 20000) })
+        response = await fetchPage(url, { headers: { "User-Agent": "AAPriceCatalog/1.0 (public product price research)" }, signal: AbortSignal.timeout(url.endsWith(".xml") ? 60000 : 20000) })
         if (response.status >= 500) throw new Error(`HTTP ${response.status}`)
         if (!response.ok) break
         html = await response.text()
@@ -360,7 +361,7 @@ async function main() {
   }
   async function collect(source, urls) {
     discovered[source] = urls.length
-    let count = 0
+    let count = 0, blocked = false
     for (const url of urls.slice(start, start + limit)) {
       try {
         const s = await get(url)
@@ -371,21 +372,36 @@ async function main() {
           products.push({ source, storeId: `${source}-online`, barcode: v.barcode, name: plain(j.title || v.name), brand: plain(j.vendor || ""), imageUrl, priceRaw: String(v.price / 100), priceYen: Math.round(v.price / 100), currency: "JPY", taxIncluded: true, channel: "online", shippingIncluded: false, available: v.available === true, eligible: v.available === true, reviewReasons: v.available === true ? [] : ["not_confirmed_in_stock"], sourceUrl: url, collectedAt: s.collectedAt, evidenceSha256: createHash("sha256").update(s.html).digest("hex") })
         } else products.push(parseProduct(source, s.html, url, s.collectedAt))
       }
-      catch (e) { failures.push({ source, url, reason: e.message }); if (/HTTP (403|429)/.test(e.message)) break }
+      catch (e) {
+        failures.push({ source, url, reason: e.message })
+        if (accessDenied(e)) { blocked = true; break }
+      }
       count++
       if (count % 50 === 0) console.log(`${source}: checked ${count}/${Math.min(start + limit, urls.length)}`)
     }
     await writeFile(`${out}/${source}.json`, JSON.stringify(products.filter((p) => p.source === source), null, 2))
+    return !blocked
+  }
+  async function runSource(source, run) {
+    try { return await run() }
+    catch (e) { failures.push({ source, reason: e.message }); return false }
   }
   const robots = {}
+  let matsukiyoBlocked = false
   for (const [id, source] of Object.entries(sources).filter(([id]) => selectedSources.includes(id))) {
-    robots[id] = await get(`${source.base}/robots.txt`).then((r) => r.html).catch(() => "")
+    robots[id] = await get(`${source.base}/robots.txt`).then((r) => r.html).catch((e) => {
+      if (id === "matsukiyo" && accessDenied(e)) {
+        matsukiyoBlocked = true
+        failures.push({ source: id, reason: e.message })
+      }
+      return ""
+    })
     robotsByOrigin.set(source.base, robots[id])
   }
   await writeFile(`${out}/robots.json`, JSON.stringify(robots, null, 2))
   // Only observed public product paths and the official sitemap are traversed; no account, cart, or Tsuruha search routes.
-  const sourceRuns = Promise.allSettled([
-    (async () => {
+  const sourceRuns = Promise.all([
+    runSource("tsuruha", async () => {
       if (!selectedSources.includes("tsuruha")) return
       const home = (await get(sources.tsuruha.base)).html
       const productLinks = (html) => links(html, sources.tsuruha.base).filter((u) => /^https:\/\/shop\.tsuruha\.co\.jp\/\d{8,13}\.html$/.test(u))
@@ -395,26 +411,26 @@ async function main() {
         for (const u of productLinks((await get(category)).html)) urls.add(u)
       }
       await collect("tsuruha", [...urls])
-    })(),
-    (async () => {
+    }),
+    runSource("ainz", async () => {
       if (!selectedSources.includes("ainz")) return
       const catalog = JSON.parse((await get(`${sources.ainz.base}/products.json?limit=250&page=1`)).html)
       const urls = (catalog.products || []).map((p) => `${sources.ainz.base}/products/${encodeURIComponent(p.handle)}`)
       await collect("ainz", urls)
-    })(),
-    (async () => {
+    }),
+    runSource("kirindo", async () => {
       if (!selectedSources.includes("kirindo")) return
       const home = (await get(`${sources.kirindo.base}/p/search?keyword=%E3%83%AD%E3%83%BC%E3%83%88`)).html
       const urls = [...new Set([...home.matchAll(/href="([^"]*\/\d{13})"/g)].map((m) => new URL(m[1], sources.kirindo.base).href))]
       await collect("kirindo", urls)
-    })(),
-    (async () => {
+    }),
+    runSource("tomods", async () => {
       if (!selectedSources.includes("tomods")) return
       const home = (await get(`${sources.tomods.base}/shop/goods/search.aspx?keyword=%E3%83%AD%E3%83%BC%E3%83%88&search=%E6%A4%9C%E7%B4%A2%E3%81%99%E3%82%8B`)).html
       const urls = [...new Set([...home.matchAll(/\/shop\/g\/g\d{13}\/?/g)].map((m) => new URL(m[0], sources.tomods.base).href))]
       await collect("tomods", urls)
-    })(),
-    (async () => {
+    }),
+    runSource("kokumin", async () => {
       if (!selectedSources.includes("kokumin")) return
       const urls = new Set()
       for (let page = 1; page <= 40 && urls.size < limit; page++) {
@@ -424,14 +440,14 @@ async function main() {
         if (!found.length) break
       }
       await collect("kokumin", [...urls])
-    })(),
-    (async () => {
+    }),
+    runSource("create", async () => {
       if (!selectedSources.includes("create")) return
       const home = (await get(`${sources.create.base}/shop/default.aspx`)).html
       const urls = [...new Set([...home.matchAll(/href="(\/shop\/g\/g\d{13}\/?)/g)].map((m) => new URL(m[1], sources.create.base).href))]
       await collect("create", urls)
-    })(),
-    (async () => {
+    }),
+    runSource("kyorindo", async () => {
       if (!selectedSources.includes("kyorindo")) return
       const urls = new Set()
       for (const keyword of ["ロート", "薬", "化粧水", "風邪", "ビタミン", "シャンプー"]) {
@@ -440,20 +456,20 @@ async function main() {
         for (const m of home.matchAll(/href="(\/shop\/g\/g\d{13}\/?)/g)) urls.add(new URL(m[1], sources.kyorindo.base).href)
       }
       await collect("kyorindo", [...urls])
-    })(),
-    (async () => {
+    }),
+    runSource("doramori", async () => {
       if (!selectedSources.includes("doramori")) return
       const home = (await get(sources.doramori.base)).html
       const urls = [...new Set([...home.matchAll(/href="(\/i\/\d{9,13})"/g)].map((m) => new URL(m[1], sources.doramori.base).href))]
       await collect("doramori", urls)
-    })(),
-    (async () => {
+    }),
+    runSource("sugi", async () => {
       if (!selectedSources.includes("sugi")) return
       const catalog = JSON.parse((await get(`${sources.sugi.base}/products.json?limit=250&page=4`)).html)
       const urls = (catalog.products || []).map((p) => `${sources.sugi.base}/products/${encodeURIComponent(p.handle)}`)
       await collect("sugi", urls)
-    })(),
-    (async () => {
+    }),
+    runSource("seims", async () => {
       if (!selectedSources.includes("seims")) return
       const urls = new Set()
       for (const category of ["c1001", "c2001", "c3001", "c4001", "c5001"]) {
@@ -466,8 +482,8 @@ async function main() {
         }
       }
       await collect("seims", [...urls])
-    })(),
-    (async () => {
+    }),
+    runSource("qols", async () => {
       if (!selectedSources.includes("qols")) return
       const urls = new Set()
       for (let page = 1; page <= 10 && urls.size < limit; page++) {
@@ -477,8 +493,8 @@ async function main() {
         if (products.length < 250) break
       }
       await collect("qols", [...urls])
-    })(),
-    (async () => {
+    }),
+    runSource("welcia", async () => {
       if (!selectedSources.includes("welcia")) return
       const home = (await get(sources.welcia.base)).html
       const urls = new Set(links(home, sources.welcia.base).filter((u) => /\/product\/\d+$/.test(u)))
@@ -487,8 +503,8 @@ async function main() {
         for (const u of links((await get(cat)).html, sources.welcia.base).filter((u) => /\/product\/\d+$/.test(u))) urls.add(u)
       }
       await collect("welcia", [...urls])
-    })(),
-    (async () => {
+    }),
+    runSource("tsuruha-physical", async () => {
       if (!storeLimit || !selectedSources.includes("tsuruha")) return
       const base = "https://shop.tsuruha-g.com"
       robotsByOrigin.set(base, (await get(`${base}/robots.txt`)).html)
@@ -505,8 +521,8 @@ async function main() {
         catch (e) { failures.push({ source: "tsuruha-physical", url, reason: e.message }); if (/HTTP (403|429)/.test(e.message)) break }
       }
       console.log(`Tsuruha physical stores: ${stores.filter((s) => s.id.startsWith("tsuruha-group-")).length}`)
-    })(),
-    (async () => {
+    }),
+    runSource("welcia-physical", async () => {
       if (!welciaStoreLimit || !selectedSources.includes("welcia")) return
       const base = "https://store.welcia.co.jp"
       robotsByOrigin.set(base, (await get(`${base}/robots.txt`)).html)
@@ -521,31 +537,29 @@ async function main() {
         if (offset + 100 >= data.count.total) break
       }
       console.log(`Welcia physical stores: ${stores.filter((s) => s.id.startsWith("welcia-")).length}`)
-    })(),
+    }),
   ])
-  const matsukiyoRun = (async () => {
-  if (selectedSources.includes("matsukiyo")) {
-  const mkList = (await get(`${sources.matsukiyo.base}/store/catalogsearch/result`)).html
-  const mkUrls = [...new Set([
-    ...products.filter((p) => p.eligible).map((p) => `${sources.matsukiyo.base}/store/catalog/product/view/id/${p.barcode}`),
-    ...links(mkList, sources.matsukiyo.base).filter((u) => /\/store\/catalog\/product\/view\/id\/\d+$/.test(u)),
-  ])]
-  await collect("matsukiyo", mkUrls)
-  }
-  })()
-  await matsukiyoRun
-  const sourceResults = await sourceRuns
-  sourceResults.forEach((r, i) => { if (r.status === "rejected") failures.push({ source: ["tsuruha", "welcia", "tsuruha-physical", "welcia-physical"][i], reason: r.reason.message }) })
-  if (!selectedSources.includes("matsukiyo")) { await saveResults(); return }
-  const storeMap = locs((await get(`${sources.matsukiyo.base}/sitemap_map.xml`)).html).filter((u) => /^https:\/\/www\.matsukiyococokara-online\.com\/map\?kid=\d+$/.test(u))
-  discovered.physicalStores = storeMap.length
-  // Spread the initial batch across the sitemap, which groups banners by ID.
-  const selectedStores = storeMap.filter((_, i) => i % Math.max(1, Math.floor(storeMap.length / Math.max(1, storeLimit))) === 0).slice(0, storeLimit)
-  for (const url of selectedStores) {
-    try { const s = await get(url); stores.push(parseStore(s.html, url, s.collectedAt)) }
-    catch (e) { failures.push({ source: "physical-store", url, reason: e.message }); if (/HTTP (403|429)/.test(e.message)) break }
-    if ((stores.length % 50) === 0) console.log(`Physical stores: ${stores.length}`)
-  }
+  const matsukiyoReady = selectedSources.includes("matsukiyo") && !matsukiyoBlocked &&
+    await runSource("matsukiyo", async () => {
+      const mkList = (await get(`${sources.matsukiyo.base}/store/catalogsearch/result`)).html
+      const mkUrls = [...new Set([
+        ...products.filter((p) => p.eligible).map((p) => `${sources.matsukiyo.base}/store/catalog/product/view/id/${p.barcode}`),
+        ...links(mkList, sources.matsukiyo.base).filter((u) => /\/store\/catalog\/product\/view\/id\/\d+$/.test(u)),
+      ])]
+      return collect("matsukiyo", mkUrls)
+    })
+  await sourceRuns
+  if (matsukiyoReady && storeLimit) await runSource("matsukiyo-physical", async () => {
+    const storeMap = locs((await get(`${sources.matsukiyo.base}/sitemap_map.xml`)).html).filter((u) => /^https:\/\/www\.matsukiyococokara-online\.com\/map\?kid=\d+$/.test(u))
+    discovered.physicalStores = storeMap.length
+    // Spread the initial batch across the sitemap, which groups banners by ID.
+    const selectedStores = storeMap.filter((_, i) => i % Math.max(1, Math.floor(storeMap.length / Math.max(1, storeLimit))) === 0).slice(0, storeLimit)
+    for (const url of selectedStores) {
+      try { const s = await get(url); stores.push(parseStore(s.html, url, s.collectedAt)) }
+      catch (e) { failures.push({ source: "matsukiyo-physical", url, reason: e.message }); if (accessDenied(e)) break }
+      if ((stores.length % 50) === 0) console.log(`Physical stores: ${stores.length}`)
+    }
+  })
   await saveResults()
 }
 
