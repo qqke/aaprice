@@ -404,3 +404,22 @@ body:has(.app-frame) > footer { padding-bottom: calc(var(--app-nav-height) + var
     border-color: color-mix(in oklab, var(--primary) 40%, var(--border));
   }
 }
+
+/* Shared page surfaces: keep navigation and controls legible over translucent layers. */
+.page-heading, .glass-surface {
+  background: color-mix(in oklab, var(--card) 91%, transparent);
+  box-shadow: 0 8px 32px color-mix(in oklab, var(--foreground) 5%, transparent);
+  backdrop-filter: blur(18px) saturate(125%);
+}
+.app-topbar, .app-nav {
+  background: color-mix(in oklab, var(--card) 91%, transparent);
+  backdrop-filter: blur(20px) saturate(125%);
+}
+.app-nav .app-tab-scan { border-radius: 1rem; }
+.admin-tabs { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.admin-tabs [role="tab"] { white-space: nowrap; }
+@media (max-width: 639px) {
+  .app-topbar { min-height: 3.75rem; }
+  .app-nav { gap: .5rem; }
+  .admin-tabs { margin-inline: -.25rem; }
+}
