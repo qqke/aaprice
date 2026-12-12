@@ -115,6 +115,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const galleryInput = useRef(null)
   const photoTarget = useRef({})
   const working = useRef(false)
+  const [lastResult, setLastResult] = useState("")
   const latestLiveId = useRef(null)
   const burst = useRef(null)
   const layouts = useRef(new Map())
@@ -246,6 +247,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     setLocating(false)
     manualStore.current = true
     latestLiveId.current = null
+    setLastResult("")
     burst.current?.finish()
     setCameraStatus("")
     setWaitingForStore(false)
@@ -311,6 +313,10 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
 
   function captureLive(code, image, barcode, frameTime) {
     const jobs = liveJobs.current
+    if (burst.current?.row.code === code) {
+      const feedback = sampleLive(code, image, barcode, frameTime)
+      return { accepted: true, message: feedback?.message || "请保持平稳" }
+    }
     if (rows.current.reduce((bytes, item) => bytes + (item.preview?.size || 0), 0) >= 32 * 1024 * 1024)
       return { accepted: false, message: "暂存图片已满，请停扫复核后继续。" }
     if (jobs.count >= 5) return { accepted: false, message: "识别队列已满，请稍候再移动。" }
@@ -339,23 +345,26 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         ? { ...item, preview } : item), false)
     }).catch(() => { if (active.current) setDiskError("价签图片暂存失败，请及时核对。") })
     jobs.tail = jobs.tail.then(async () => {
-      await prepared
+      await ready
       if (!active.current) return
       const key = historyKey(row)
       let previous
       try { previous = Number(localStorage.getItem(key)) || undefined } catch {}
       const started = performance.now()
       let preferred = layouts.current.get(row.store.id)
+      let attempts = 0
       const result = await readBurst(frames, async frame => {
-        // Under load, reserve OCR time for the next label and keep the image for review.
-        if (!active.current || (jobs.count >= 3 && performance.now() - started > 1500)) return { price: "" }
+        // Two reads are required for agreement. Under load only the tie-breaker is optional.
+        if (!active.current || (++attempts > 2 && jobs.count >= 3 && performance.now() - started > 1500)) return { price: "" }
         const evidence = {}
         const price = await readPrice(frame.image, false, frame.barcode, evidence, preferred)
         if (evidence.layout) preferred = evidence.layout
         return { price, layout: evidence.layout }
       }, previous)
       if (!active.current) return
+      await prepared
       const { readings, ...decision } = result
+      setLastResult(code.slice(-4) + (decision.price ? " · ¥" + decision.price : " · 待复核"))
       const layout = readings.find(r => r.layout)?.layout
       if (decision.price && layout) layouts.current.set(row.store.id, layout)
       changeRows(items => items.map(item => item.id === row.id && item.code === code &&
@@ -378,9 +387,9 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     if (capture.frames.some(frame => frame.time === frameTime)) return
     const copy = makeShelfPriceImage(image)
     capture.frames.push({ time: frameTime, image: copy, barcode, score: sharpness(copy) })
-    if (capture.frames.length === 3) {
+    if (capture.frames.length === 3 || (capture.frames.length === 2 && liveJobs.current.count >= 3)) {
       capture.finish()
-      return { done: true, message: "已采集三帧，可以扫下一件" }
+      return { done: true, message: "已采集，可以扫下一件" }
     }
     return { message: "已采集 " + capture.frames.length + " 帧，请稳住…" }
   }
@@ -645,9 +654,9 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       {!recording && !busy && review && <ReviewPrice key={review.id} row={review} count={reviews.length}
         skip={() => setCursor((cursor + 1) % reviews.length)}
         confirm={price => { editPrice(review.id, price); setCursor(cursor % reviews.length) }} />}
-      {latestLive && <p role="status" className="text-sm">
-        条码尾号 {latestLive.code.slice(-4)} · {latestLive.price ? "含税价 ¥" + latestLive.price :
-          latestLive.priceMessage || "正在识别含税价…"}
+      {recording && <p role="status" className="flex justify-between gap-2 text-sm tabular-nums">
+        <span>{latestLive ? "已扫 " + latestLive.code.slice(-4) : "等待扫码"}</span>
+        <span>{lastResult && "最近结果 " + lastResult}</span>
       </p>}
       {recording && <ShelfStream onCapture={captureLive} onSample={sampleLive} onStop={(message) => { setStreaming(false); setCameraStatus(message) }} />}
       {recording && <div className="sticky bottom-0 z-10 -mx-3 border-t bg-card/95 px-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] pt-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0">
