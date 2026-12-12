@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from "react"
 import { cameraErrorMessage, getBarcodeCrop } from "@/lib/barcode-scanner.mjs"
 import { createShelfReader } from "@/lib/admin-shelf-scan.mjs"
 
-export default function ShelfStream({ onCapture, onRetry, onStop }) {
+export default function ShelfStream({ onCapture, onSample, onStop }) {
   const [pace, setPace] = useState(null)
   const videoRef = useRef(null)
   const guideRef = useRef(null)
-  const callbacks = useRef({ onCapture, onRetry, onStop })
-  callbacks.current = { onCapture, onRetry, onStop }
+  const callbacks = useRef({ onCapture, onSample, onStop })
+  callbacks.current = { onCapture, onSample, onStop }
   const [message, setMessage] = useState("正在启动后置相机…")
 
   useEffect(() => {
@@ -64,20 +64,21 @@ export default function ShelfStream({ onCapture, onRetry, onStop }) {
               if (canvas.width !== width) canvas.width = width
               if (canvas.height !== height) canvas.height = height
               ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height)
+              const frameTime = video.getVideoPlaybackQuality?.().totalVideoFrames || video.currentTime
               const { code, message, barcode } = await read(canvas)
               if (stopped) return
               if (!code) {
                 lastCode = ""
                 setMessage(message)
               } else if (lastCode !== code) {
-                interval = 150
-                const result = callbacks.current.onCapture(code, canvas, barcode)
+                interval = 95
+                const result = callbacks.current.onCapture(code, canvas, barcode, frameTime)
                 if (result.accepted) lastCode = code
                 if (result.added) { count++; updatePace() }
                 setMessage(result.message)
               } else {
-                const feedback = callbacks.current.onRetry(code, canvas, barcode)
-                if (feedback) setMessage(feedback)
+                const feedback = callbacks.current.onSample(code, canvas, barcode, frameTime)
+                if (feedback) { interval = feedback.done ? 320 : 95; setMessage(feedback.message) }
               }
             }
           } catch {

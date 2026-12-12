@@ -150,7 +150,8 @@ export function storeShelfDraft(userId, rows) {
   const items = rows.map(row => {
     shops.set(row.store.id, row.store)
     return [row.id, row.store.id, row.code, row.price, row.member, row.collectedAt, row.attempted,
-      row.product?.id, row.product?.name, row.priceEdited, row.error, row.stableWriteId || undefined]
+      row.product?.id, row.product?.name, row.priceEdited, row.error, row.stableWriteId || undefined,
+      !row.price && row.priceMessage ? [row.priceMessage, row.candidates, row.previous] : undefined]
   })
   sessionStorage.setItem(key, JSON.stringify([[...shops.values()], items]))
 }
@@ -161,12 +162,14 @@ export function readShelfDraft(userId) {
   const [shops, items] = JSON.parse(value)
   const byId = new Map(shops.map(shop => [shop.id, shop]))
   const seen = new Set()
-  return items.map(([id, storeId, code, price, member, collectedAt, attempted, productId, name, priceEdited, error, stableWriteId], index) => {
+  return items.map(([id, storeId, code, price, member, collectedAt, attempted, productId, name, priceEdited, error, stableWriteId, review], index) => {
     if (!id || seen.has(id) || !byId.has(storeId) || !Number.isFinite(Date.parse(collectedAt))) {
       throw new Error(`Invalid shelf draft identity at row ${index + 1}`)
     }
     seen.add(id)
     return { id, store: byId.get(storeId), code, price, member, collectedAt, attempted,
-      product: productId ? { id: productId, name } : null, priceEdited, error, ...(stableWriteId === true && { stableWriteId }) }
+      product: productId ? { id: productId, name } : null, priceEdited, error,
+      ...(Array.isArray(review) && { priceMessage: review[0], candidates: Array.isArray(review[1]) ? review[1].filter(validShelfPrice) : [], previous: review[2] }),
+      ...(stableWriteId === true && { stableWriteId }) }
   })
 }

@@ -39,15 +39,22 @@ export async function createShelfPriceWorker() {
   }
 }
 
-export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, barcode } = {}) {
+export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, barcode, evidence, preferred } = {}) {
   if (!worker || !canvas?.width || !canvas?.height) return ""
   if (!priceOnly) {
     const stacked = await readStackedShelfPrice(worker, canvas, barcode)
-    if (stacked.price || stacked.ambiguous) return stacked.price
-    const above = await readPriceAboveBarcode(worker, canvas, barcode)
-    if (above) return above
-    const adjacent = await readSideBySideShelfPrice(worker, canvas, barcode)
-    if (adjacent) return adjacent
+    if (stacked.price || stacked.ambiguous) {
+      if (stacked.price && evidence) evidence.layout = "stacked"
+      return stacked.price
+    }
+    const layouts = { above: readPriceAboveBarcode, adjacent: readSideBySideShelfPrice }
+    for (const layout of preferred === "adjacent" ? ["adjacent", "above"] : ["above", "adjacent"]) {
+      const price = await layouts[layout](worker, canvas, barcode)
+      if (price) {
+        if (evidence) evidence.layout = layout
+        return price
+      }
+    }
   }
   const gray = document.createElement("canvas")
   gray.width = canvas.width
