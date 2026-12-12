@@ -651,9 +651,15 @@ body:has([data-capture]) :is(.app-topbar,.app-nav,.admin-tabs,footer) { display:
 [data-capture] > .sticky { position: static; background: transparent; backdrop-filter: none; border: none; padding-block: 0; }
 .capture-camera { display: flex; flex: 1; flex-direction: column; min-height: 15rem; gap: .65rem; }
 .capture-camera > .relative { flex: 1; min-height: 9rem; max-height: none; width: 100%; aspect-ratio: auto; }
-.capture-camera [role="status"] { min-height: 0; padding: .5rem .75rem; }
+.capture-history { --row: 2.5rem; height: calc(3 * var(--row)); }
+.capture-history li:not(:only-child), .capture-history li.flex { height: var(--row); }
+@media (max-height: 720px) {
+  .capture-history { height: calc(2 * var(--row)); }
+}
+.capture-camera [role="status"] { min-height: 3.5rem; padding: .5rem .75rem; }
 @media (orientation: landscape) and (max-height: 540px) {
   .app-frame section[data-capture] { padding-left: 59vw; }
   .capture-camera > .relative { position: fixed; inset: 2vh auto auto 1vw; width: 56vw; height: 96dvh; }
   .capture-camera { min-height: auto; }
+  .capture-history { height: var(--row); }
 }

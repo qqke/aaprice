@@ -115,7 +115,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const galleryInput = useRef(null)
   const photoTarget = useRef({})
   const working = useRef(false)
-  const [lastResult, setLastResult] = useState("")
+  const scanStart = useRef(0)
   const latestLiveId = useRef(null)
   const burst = useRef(null)
   const layouts = useRef(new Map())
@@ -247,7 +247,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     setLocating(false)
     manualStore.current = true
     latestLiveId.current = null
-    setLastResult("")
+    scanStart.current = rows.current.length
     burst.current?.finish()
     setCameraStatus("")
     setWaitingForStore(false)
@@ -364,7 +364,6 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       if (!active.current) return
       await prepared
       const { readings, ...decision } = result
-      setLastResult(code.slice(-4) + (decision.price ? " · ¥" + decision.price : " · 待复核"))
       const layout = readings.find(r => r.layout)?.layout
       if (decision.price && layout) layouts.current.set(row.store.id, layout)
       changeRows(items => items.map(item => item.id === row.id && item.code === code &&
@@ -589,7 +588,6 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   }
 
   const recording = streaming && visible
-  const latestLive = recording && queue.at(-1)?.id === latestLiveId.current ? queue.at(-1) : null
   const reviews = useMemo(() => queue.filter(r => !r.price && !r.attempted && r.priceMessage), [queue])
   const review = reviews.length ? reviews[cursor % reviews.length] : null
   const canCapture = Boolean(selectedStore) && !busy && !recording
@@ -650,15 +648,11 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       {!recording && cameraStatus && <p role="status" className="text-sm">{cameraStatus}</p>}
       {!recording && busy === "scan" && liveJobs.current.count > 0 && <p role="status">正在核对剩余价签，请保持页面打开…</p>}
       {busy === "scan" && !recording && status && <p role="status" className="text-sm text-primary">{status}</p>}
-      {recording && <p className="text-sm tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {liveJobs.current.count} · 待复核 {reviews.length}</p>}
+      {recording && <p className="text-sm tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {queue.filter(r => r.live && !r.price && !r.priceMessage).length} · 待复核 {reviews.length}</p>}
       {!recording && !busy && review && <ReviewPrice key={review.id} row={review} count={reviews.length}
         skip={() => setCursor((cursor + 1) % reviews.length)}
         confirm={price => { editPrice(review.id, price); setCursor(cursor % reviews.length) }} />}
-      {recording && <p role="status" className="flex justify-between gap-2 text-sm tabular-nums">
-        <span>{latestLive ? "已扫 " + latestLive.code.slice(-4) : "等待扫码"}</span>
-        <span>{lastResult && "最近结果 " + lastResult}</span>
-      </p>}
-      {recording && <ShelfStream onCapture={captureLive} onSample={sampleLive} onStop={(message) => { setStreaming(false); setCameraStatus(message) }} />}
+      {recording && <ShelfStream recent={queue.slice(Math.max(scanStart.current, queue.length - 10)).reverse()} onCapture={captureLive} onSample={sampleLive} onStop={(message) => { setStreaming(false); setCameraStatus(message) }} />}
       {recording && <div className="sticky bottom-0 z-10 -mx-3 border-t bg-card/95 px-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] pt-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0">
         <button type="button" className="min-h-14 w-full rounded-full bg-white font-semibold text-black" onClick={() => { setStreaming(false); setCameraStatus("已停止扫描，可以核对并保存。") }}>结束并复核</button>
       </div>}
