@@ -3,7 +3,6 @@ import CommercialPurchaseButton from "@/components/CommercialPurchaseButton"
 import ProductImage from "@/components/ProductImage"
 import Turnstile from "@/components/Turnstile"
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -12,7 +11,6 @@ import {
   LogIn,
   MapPin,
   Pill,
-  Plus,
   RotateCcw,
   ScanLine,
   Search,
@@ -27,7 +25,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import {
-  fetchPricesForProduct,
+  fetchStoreQuotes,
   fetchCommercialOffers,
   fetchCurrentProfile,
   fetchPublicCatalogPricePreviews,
@@ -88,7 +86,7 @@ const comparisonRows = [
 const COMPARE_SELECTION_KEY = "aprice:compare-selection"
 const COMPARE_PRICE_KEY = "aprice:compare-price-snapshots"
 
-function LoginDialog({ open, onOpenChange, onSignedIn, priceIntent = false }) {
+function LoginDialog({ open, onOpenChange, onSignedIn }) {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
@@ -121,8 +119,8 @@ function LoginDialog({ open, onOpenChange, onSignedIn, priceIntent = false }) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[min(440px,calc(100vw-2rem))] sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{priceIntent ? "登录后继续查价" : "登录 LOWPRICE"}</DialogTitle>
-          <DialogDescription>{priceIntent ? "登录后将自动继续查询价格，当前比价清单不会丢失。" : "登录后可查询价格、收藏商品并查看个人记录。"}</DialogDescription>
+          <DialogTitle>登录 LOWPRICE</DialogTitle>
+          <DialogDescription>登录后可收藏商品、设置降价提醒和记录价格。</DialogDescription>
         </DialogHeader>
         <form className="mt-2 space-y-3" onSubmit={submit}>
           <label className="block"><span className="mb-2 block text-sm font-medium">邮箱</span><Input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required /></label>
@@ -130,7 +128,7 @@ function LoginDialog({ open, onOpenChange, onSignedIn, priceIntent = false }) {
           {open && <Turnstile onToken={setCaptchaToken} />}
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
           <Button type="submit" className="w-full" disabled={loading}>
-            {loading ? <LoaderCircle className="animate-spin" /> : <LogIn />}{loading ? "正在登录" : priceIntent ? "登录并继续查价" : "登录"}
+            {loading ? <LoaderCircle className="animate-spin" /> : <LogIn />}{loading ? "正在登录" : "登录"}
           </Button>
           <div className="flex items-center justify-between gap-3 text-sm">
             <a className="rounded-md px-1 py-2 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href={authHref("register")}>注册账号</a>
@@ -153,7 +151,7 @@ const ProductCard = memo(function ProductCard({ product, featured, selected, sel
   const pack = product.pack !== "规格未登记" ? product.pack : ""
 
   return (
-    <article data-selected={selected} className="product-card group flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-card transition-shadow hover:shadow-md">
+    <article data-selected={selected} className="product-card relative group flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-card transition-shadow hover:shadow-md">
       <div className="grid flex-1 content-start grid-cols-[88px_minmax(0,1fr)] gap-4 p-4 sm:grid-cols-[120px_minmax(0,1fr)] sm:gap-5 sm:p-5">
         <a href={appPath('/product/?id=' + encodeURIComponent(product.id))} aria-label={'查看 ' + product.name + ' 详情'} className="relative block aspect-square self-start overflow-hidden rounded-xl border bg-white outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <ProductImage src={product.image} sizes="(min-width: 640px) 120px, 88px" width="120" height="120" alt={product.name} loading={featured ? "eager" : "lazy"} fetchPriority={featured ? "high" : "auto"} decoding="async" className="absolute inset-0 h-full w-full object-contain p-2" />
@@ -168,11 +166,6 @@ const ProductCard = memo(function ProductCard({ product, featured, selected, sel
             {/軽減税率/.test(product.category) && <p className="mt-1 text-xs text-muted-foreground">来源标注：轻减税率</p>}
           </div>
         </div>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/25 px-4 py-2 sm:px-5">
-        <Button asChild variant="ghost" className="px-2.5"><a href={appPath('/product/?id=' + encodeURIComponent(product.id))} aria-label={`查看 ${product.name} 详情`}>详情<ChevronRight /></a></Button>
-        {hasPrices ? <Button variant={selected ? "default" : "outline"} onClick={() => onToggle(product.id)} disabled={!selected && selectionFull} aria-pressed={selected}>{selected ? <Check /> : <Plus />}{selected ? "已加入" : selectionFull ? "清单已满" : "加入清单"}</Button> : <Button onClick={() => onLoadPrices(product.id)} disabled={priceLoading}>{priceLoading && <LoaderCircle className="animate-spin" />}{priceLoading ? "查询中" : !session && supabaseConfigured ? "登录查价" : priceChecked ? "重新查询" : "查询报价"}</Button>}
-        {!selected && selectionFull && <p className="w-full text-xs text-muted-foreground">清单最多 {MAX_COMPARE} 件，请先移除一件。</p>}
       </div>
     </article>
   )
@@ -216,7 +209,7 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
   const productActions = (product) => {
     const commercialOffer = commercialByProduct.get(String(product.id))
     return <><div className="mt-3 flex flex-wrap gap-2">
-      {!product.offers.length && supabaseConfigured && <Button variant="outline" size="sm" onClick={() => onLoadPrices(product.id)} disabled={priceLoading[product.id]}>{priceLoading[product.id] && <LoaderCircle className="animate-spin" />}{priceLoading[product.id] ? "查询中" : !session ? "登录查价" : priceChecked[product.id] ? "重新查询" : "查询报价"}</Button>}
+      {!product.offers.length && supabaseConfigured && <Button variant="outline" size="sm" onClick={() => onLoadPrices(product.id)} disabled={priceLoading[product.id]}>{priceLoading[product.id] && <LoaderCircle className="animate-spin" />}{priceLoading[product.id] ? "查询中" : priceChecked[product.id] ? "重新查询" : "查询报价"}</Button>}
       {commercialOffer && <CommercialPurchaseButton offer={commercialOffer} source="compare" variant="ghost" size="sm" onClick={() => openCommercial(commercialOffer)}>合作购买</CommercialPurchaseButton>}
       <Button asChild variant="ghost" size="sm"><a href={appPath(`/product/?id=${encodeURIComponent(product.id)}`)}>商品详情</a></Button>
     </div>{!product.offers.length && <p className="mt-2 text-xs text-muted-foreground" role="status">{priceLoading[product.id] ? "正在查询报价…" : priceErrors[product.id] || (priceChecked[product.id] ? "暂无近期报价" : product.pricePreview ? "近期价格仅供参考，查价后计入合计。" : "暂无公开价格预览")}</p>}</>
@@ -303,8 +296,6 @@ export default function CompareApp({ initialScan = false }) {
   const [authOpen, setAuthOpen] = useState(false)
   const [session, setSession] = useState(null)
   const [isAdmin, setIsAdmin] = useState(false)
-  const [pendingPriceId, setPendingPriceId] = useState("")
-  const [reopenCompareAfterAuth, setReopenCompareAfterAuth] = useState(false)
   const [priceLoading, setPriceLoading] = useState({})
   const [priceChecked, setPriceChecked] = useState({})
   const [priceErrors, setPriceErrors] = useState({})
@@ -520,7 +511,12 @@ export default function CompareApp({ initialScan = false }) {
   }, [hasCatalogPrices, catalogLoading, catalogError])
 
   const localQuery = supabaseConfigured ? "" : query
-  const filtered = useMemo(() => filterProducts(catalog, { query: localQuery, segment, brand, maxPrice: budget === MAX_PRICE ? Infinity : budget, sort, location }), [catalog, localQuery, segment, brand, budget, sort, location])
+  const visibleCatalog = useMemo(() => {
+    if (query.trim()) return catalog
+    const priced = catalog.filter(item => getCatalogPrice(item) !== null)
+    return priced.length ? priced : catalog
+  }, [catalog, query])
+  const filtered = useMemo(() => filterProducts(visibleCatalog, { query: localQuery, segment, brand, maxPrice: budget === MAX_PRICE ? Infinity : budget, sort, location }), [visibleCatalog, localQuery, segment, brand, budget, sort, location])
   const selectedProducts = useMemo(() => {
     const catalogById = new Map(catalog.map((product) => [product.id, product]))
     const savedById = new Map(savedProducts.map((product) => [product.id, product]))
@@ -553,19 +549,14 @@ export default function CompareApp({ initialScan = false }) {
     setSort("score")
   }
 
-  const loadPrices = useCallback(async (id, accessToken = session?.access_token) => {
+  const loadPrices = useCallback(async (id) => {
     if (!supabaseConfigured) return
-    if (!accessToken) {
-      setPendingPriceId(id)
-      setAuthOpen(true)
-      return
-    }
     const epoch = (priceRequestRef.current.get(id) || 0) + 1
     priceRequestRef.current.set(id, epoch)
     setPriceLoading((value) => ({ ...value, [id]: true }))
     setPriceErrors((value) => ({ ...value, [id]: "" }))
     try {
-      const rows = await fetchPricesForProduct(id, { token: accessToken, lat: location?.lat, lng: location?.lng })
+      const rows = await fetchStoreQuotes(id)
       if (priceRequestRef.current.get(id) !== epoch) return
       const offers = offersFromPriceRows(rows)
       void recordTelemetryEvent(offers.length ? "price_query_succeeded" : "price_query_empty", { product_id: id, offer_count: offers.length, has_location: Boolean(location) }).catch(() => {})
@@ -586,7 +577,7 @@ export default function CompareApp({ initialScan = false }) {
     } finally {
       if (priceRequestRef.current.get(id) === epoch) setPriceLoading((value) => ({ ...value, [id]: false }))
     }
-  }, [session, location, selected, priceChecked])
+  }, [location, selected, priceChecked])
 
   const openCommercialOffer = async (offer) => {
     if (commercialBusyRef.current) return
@@ -602,30 +593,6 @@ export default function CompareApp({ initialScan = false }) {
   const handleSignedIn = async (nextSession) => {
     setSession(nextSession)
     setAuthOpen(false)
-    const id = pendingPriceId
-    setPendingPriceId("")
-    if (id) await loadPrices(id, nextSession?.access_token)
-    if (reopenCompareAfterAuth) {
-      setReopenCompareAfterAuth(false)
-      setCompareOpen(true)
-    }
-  }
-
-  const loadComparePrices = (id) => {
-    if (!session) {
-      setCompareOpen(false)
-      setReopenCompareAfterAuth(true)
-    }
-    void loadPrices(id)
-  }
-
-  const handleAuthOpenChange = (open) => {
-    setAuthOpen(open)
-    if (!open && !session) {
-      setPendingPriceId("")
-      if (reopenCompareAfterAuth) setCompareOpen(true)
-      setReopenCompareAfterAuth(false)
-    }
   }
 
   const loadMoreProducts = async () => {
@@ -719,7 +686,7 @@ export default function CompareApp({ initialScan = false }) {
             </div>
             <div className="catalog-location">
               <Button variant="outline" onClick={locate} disabled={locationStatus === "loading"}><MapPin />{locationCopy}</Button>
-              <p className="text-xs leading-relaxed" role="status" aria-live="polite">{locationError || (location ? "已按距离比较实体门店。" : "按距离比较门店。")}位置仅保留 30 分钟。</p>
+              <p className="text-xs leading-relaxed" role="status" aria-live="polite">{locationError || (location ? "已开启附近排序。" : "")}{location && "位置保留 30 分钟。"}</p>
             </div>
           </div>
         </section>
@@ -728,7 +695,7 @@ export default function CompareApp({ initialScan = false }) {
           <div>
             <div className="mb-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="mr-auto text-lg font-semibold" aria-live="polite">{catalogLoading ? "正在加载商品" : catalogError ? "商品加载失败" : `已显示 ${filtered.length}${catalogHasMore ? "+" : ""} 件商品`}</h2>
+                <h2 className="mr-auto text-lg font-semibold" aria-live="polite">{catalogLoading ? "正在加载商品" : catalogError ? "商品加载失败" : `共 ${filtered.length}${catalogHasMore ? "+" : ""} 件商品`}</h2>
                 {!filterModule ? (
                   <Button ref={filterToggle} variant="outline" aria-haspopup="dialog" aria-busy={filtersOpen}
                     className="min-h-12 rounded-full px-4" onClick={() => { setFilterFailed(false); setFiltersOpen(true) }}>
@@ -776,9 +743,9 @@ export default function CompareApp({ initialScan = false }) {
         </div>
       )}
 
-      <CompareDialog open={compareOpen} onOpenChange={setCompareOpen} selectedProducts={selectedProducts} commercialOffers={commercialOffers} onCommercial={openCommercialOffer} onRemove={toggleProduct} onLoadPrices={loadComparePrices} priceLoading={priceLoading} priceChecked={priceChecked} priceErrors={priceErrors} session={session} onClear={() => setSelected([])} />
+      <CompareDialog open={compareOpen} onOpenChange={setCompareOpen} selectedProducts={selectedProducts} commercialOffers={commercialOffers} onCommercial={openCommercialOffer} onRemove={toggleProduct} onLoadPrices={loadPrices} priceLoading={priceLoading} priceChecked={priceChecked} priceErrors={priceErrors} session={session} onClear={() => setSelected([])} />
       {scannerLoaded && <Suspense fallback={<p role="status" className="fixed bottom-20 inset-x-4 text-center">正在打开扫码器…</p>}><ScannerDialog open={scanOpen} onOpenChange={setScanOpen} onFound={handleScannedProduct} session={session} isAdmin={isAdmin} /></Suspense>}
-      <LoginDialog open={authOpen} onOpenChange={handleAuthOpenChange} onSignedIn={handleSignedIn} priceIntent={Boolean(pendingPriceId)} />
+      <LoginDialog open={authOpen} onOpenChange={setAuthOpen} onSignedIn={handleSignedIn} />
     </div>
   )
 }

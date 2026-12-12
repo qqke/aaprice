@@ -20,7 +20,7 @@ if (!executablePath) throw new Error("Chrome executable not found; set CHROME_PA
 
 const browser = await chromium.launch({ executablePath, headless: true })
 try {
-  const page = await browser.newPage({ locale: "zh-CN" })
+  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 390, height: 844 } })
   await page.goto(siteUrl, { waitUntil: "domcontentloaded" })
   // Wait for real catalog data: isVisible() alone can silently skip the entire flow.
   const product = page.locator("#catalog article").first()
@@ -34,6 +34,8 @@ try {
   if (productHref) {
     await page.goto(new URL(productHref, siteUrl).href, { waitUntil: "domcontentloaded" })
     await page.getByText("匿名价格预览", { exact: true }).waitFor({ timeout: 20_000 })
+    await page.locator("#store-prices h3").first().waitFor({ state: "visible", timeout: 20_000 })
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile layout must fit")
     const body = await page.locator("body").innerText()
     const priceIndex = body.indexOf("匿名价格预览")
     const commercialIndex = body.indexOf("合作链接")

@@ -4,6 +4,9 @@ import { createShelfReader } from "@/lib/admin-shelf-scan.mjs"
 
 export default function ShelfStream({ onCapture, onSample, onStop }) {
   const [pace, setPace] = useState(null)
+  const [paused, setPaused] = useState(false)
+  const pause = useRef(false)
+  const [torch, setTorch] = useState(null)
   const videoRef = useRef(null)
   const guideRef = useRef(null)
   const callbacks = useRef({ onCapture, onSample, onStop })
@@ -47,11 +50,13 @@ export default function ShelfStream({ onCapture, onSample, onStop }) {
         stream.getVideoTracks()[0]?.addEventListener("ended", onExit, { once: true })
         video.srcObject = stream
         await video.play()
+        if (stream.getVideoTracks()[0]?.getCapabilities?.().torch) setTorch(false)
         if (stopped) return
         const read = await createShelfReader()
         const ctx = canvas.getContext("2d", { willReadFrequently: true })
         async function tick() {
           if (stopped) return
+          if (pause.current) { timer = setTimeout(tick, 120); return }
           const started = performance.now()
           let interval = 320
           try {
@@ -67,6 +72,7 @@ export default function ShelfStream({ onCapture, onSample, onStop }) {
               const frameTime = video.getVideoPlaybackQuality?.().totalVideoFrames || video.currentTime
               const { code, message, barcode } = await read(canvas)
               if (stopped) return
+              if (pause.current) { timer = setTimeout(tick, 120); return }
               if (!code) {
                 lastCode = ""
                 setMessage(message)
@@ -99,14 +105,21 @@ export default function ShelfStream({ onCapture, onSample, onStop }) {
     }
   }, [])
 
-  return <div className="space-y-2">
+  return <div className="capture-camera">
     <div className="relative aspect-square min-h-[min(65svh,20rem)] max-h-[65svh] overflow-hidden rounded-2xl bg-black sm:aspect-[16/10] sm:min-h-0 sm:max-h-none">
       <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 size-full object-cover" aria-label="连续扫描相机" />
       <div ref={guideRef} className="pointer-events-none absolute inset-x-[3%] inset-y-[9%] rounded-xl border-2 border-white/90 shadow-[0_0_0_999px_#0003]" />
       <span className="pointer-events-none absolute left-1/2 top-[11%] -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white">一张价签 · 条码和含税价都入框</span>
     </div>
+    <div className="flex items-center gap-4">
+      <button type="button" className="min-h-11 rounded-full bg-white/15 px-5" onClick={() => { pause.current = !paused; setPaused(!paused) }}>{paused ? "继续" : "暂停"}</button>
+      {torch !== null && <button type="button" className="min-h-11 rounded-full bg-white/15 px-4" aria-pressed={torch} onClick={async () => {
+        try { await videoRef.current.srcObject.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: !torch }] }); setTorch(!torch) }
+        catch { setMessage("此设备无法控制补光灯") }
+      }}>补光</button>}
     {pace && <p className="text-sm tabular-nums">本轮已扫 {pace.count} 件 · {pace.rate} 件/分钟</p>}
-    <p role="status" className="min-h-11 rounded-xl bg-muted px-3 py-3 text-sm font-medium" aria-live="polite">{message}</p>
-    <p className="text-xs text-muted-foreground">保持价签平稳，条码和右侧小号含税数字都要清晰；有反光时稍微改变角度。</p>
+    </div>
+    <p role="status" className="min-h-11 rounded-xl bg-muted px-3 py-3 text-sm font-medium" aria-live="polite">{paused ? "采集已暂停" : message}</p>
+    <p hidden>保持价签平稳，条码和右侧小号含税数字都要清晰；有反光时稍微改变角度。</p>
   </div>
 }

@@ -1,3 +1,4 @@
+import { openCaptureDraft } from "@/lib/capture-draft.mjs"
 import { readBurst, sharpness } from "@/lib/live-price.mjs"
 import { logDiagnostic } from "@/lib/logger.mjs"
 import SaveNotice from "@/components/SaveNotice"
@@ -35,7 +36,7 @@ function ReviewPrice({ row, count, confirm, skip }) {
       {count > 1 && <Button variant="ghost" onClick={skip}>下一件</Button>}</div>
     <p className="text-sm">{row.store.name} · {row.code} · {row.product?.name}</p>
     {url && <img src={url} alt="待复核价签" className="max-h-[38dvh] w-full rounded-xl object-contain" />}
-    {url && <p className="text-xs text-muted-foreground">价签图片仅本页暂存，刷新前请完成复核。</p>}
+    {url && <p className="text-xs text-muted-foreground">请对照图片确认含税价。</p>}
     <p className="text-sm">{row.priceMessage}{row.previous && " · 上次 ¥" + row.previous}</p>
     <div className="flex flex-wrap gap-2">{row.candidates?.map(price =>
       <Button key={price} variant="outline" onClick={() => confirm(price)}>确认 ¥{price}</Button>)}</div>
@@ -68,6 +69,33 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       return { rows: [], warning: "读取草稿失败，原草稿已保留。当前录入无法自动暂存，请在关闭页面前保存报价。" }
     }
   })
+  const disk = useRef(null)
+  const durable = useRef(false)
+  const [restoring, setRestoring] = useState(true)
+  useEffect(() => {
+    let cancelled = false
+    openCaptureDraft(userId).then(db => {
+      if (cancelled) return db.close()
+      disk.current = db
+      durable.current = true
+      if (db.rows.length) {
+        rows.current = db.rows.map(row => row.live && !row.price && !row.priceMessage
+          ? { ...row, priceMessage: "上次识别中断，请核对或补拍。" } : row)
+        setQueue(rows.current)
+        setStatus("已恢复 " + db.rows.length + " 条草稿")
+      } else if (rows.current.length) saveLocal()
+    }).catch(() => {
+      if (!cancelled) setDiskError("长期暂存不可用，请在本页完成保存。")
+    }).finally(() => { if (!cancelled) setRestoring(false) })
+    return () => { cancelled = true; disk.current?.close(); disk.current = null }
+  }, [userId])
+  const [diskError, setDiskError] = useState("")
+  function saveLocal() {
+    disk.current?.save(rows.current).then(() => { if (!draft.warning) storeShelfDraft(userId, []) }).catch(() => {
+      durable.current = false
+      if (active.current) setDiskError("本机存储失败，请勿刷新，联网后及时保存。")
+    })
+  }
   const [queue, setQueue] = useState(draft.rows)
   const rows = useRef(queue)
   const [page, setPage] = useState(0)
@@ -104,7 +132,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   function persistDraft() {
     clearTimeout(draftTimer.current)
     draftTimer.current = undefined
-    if (draft.warning) return
+    if (draft.warning || durable.current) return
     try {
       storeShelfDraft(userId, rows.current)
       if (active.current) setDraftWarning("")
@@ -124,6 +152,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   function changeRows(transform, identityChanged = true) {
     if (!active.current) return
     rows.current = transform(rows.current)
+    saveLocal()
     setQueue(rows.current)
     if (identityChanged) index.current = null
     if (!draftTimer.current) draftTimer.current = setTimeout(persistDraft, 1000)
@@ -285,7 +314,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     if (rows.current.reduce((bytes, item) => bytes + (item.preview?.size || 0), 0) >= 32 * 1024 * 1024)
       return { accepted: false, message: "暂存图片已满，请停扫复核后继续。" }
     if (jobs.count >= 5) return { accepted: false, message: "识别队列已满，请稍候再移动。" }
-    const row = newRow(selectedStore, code)
+    const row = { ...newRow(selectedStore, code), live: true }
     if (!appendScan(row)) return { accepted: true, message: "此条码已在列表中。" }
     latestLiveId.current = row.id
     const frames = []
@@ -302,10 +331,16 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     try { sampleLive(code, image, barcode, frameTime) } catch { burst.current?.finish() }
     jobs.count++
     setBusy("scan")
-    jobs.tail = jobs.tail.then(async () => {
-      await ready
-      if (!active.current) return
+    const prepared = ready.then(async () => {
+      if (!active.current || !frames.length) return
       frames.sort((a,b) => b.score - a.score)
+      const preview = await new Promise(resolve => frames[0].image.toBlob(resolve, "image/jpeg", .82))
+      if (preview) changeRows(items => items.map(item => item.id === row.id && !item.priceEdited
+        ? { ...item, preview } : item), false)
+    }).catch(() => { if (active.current) setDiskError("价签图片暂存失败，请及时核对。") })
+    jobs.tail = jobs.tail.then(async () => {
+      await prepared
+      if (!active.current) return
       const key = historyKey(row)
       let previous
       try { previous = Number(localStorage.getItem(key)) || undefined } catch {}
@@ -323,14 +358,9 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       const { readings, ...decision } = result
       const layout = readings.find(r => r.layout)?.layout
       if (decision.price && layout) layouts.current.set(row.store.id, layout)
-      let preview
-      if (!decision.price && frames.length) {
-        const best = frames[0].image
-        preview = await new Promise(resolve => best.toBlob(resolve, "image/jpeg", .82))
-      }
       changeRows(items => items.map(item => item.id === row.id && item.code === code &&
         item.store.id === row.store.id && !item.priceEdited && !item.attempted
-        ? { ...item, ...decision, preview } : item), false)
+        ? { ...item, ...decision, preview: decision.price ? undefined : item.preview } : item), false)
     }).catch(() => {
       if (active.current) updateRow(row.id, { priceMessage: "读取失败，请补拍或手填。" })
     }).finally(() => {
@@ -467,10 +497,35 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     setFocusTarget(null)
   }, [focusTarget])
 
+  const [deferredSave, setDeferredSave] = useState(null)
+  useEffect(() => {
+    if (!deferredSave) return
+    if (deferredSave.snapshot !== queue) {
+      setDeferredSave(null)
+      setStatus("清单已更改，请重新确认保存。")
+      return
+    }
+    if (!visible || busy || streaming) return
+    function resume() {
+      if (!navigator.onLine || rows.current !== deferredSave.snapshot) return
+      setDeferredSave(null)
+      void saveQueue(deferredSave.validOnly)
+    }
+    window.addEventListener("online", resume)
+    resume()
+    return () => window.removeEventListener("online", resume)
+  }, [deferredSave, queue, visible, busy, streaming])
+
   async function saveQueue(validOnly = false) {
     if (working.current || liveJobs.current.count || streaming || busy) return
     const source = validOnly ? readyShelfRows(rows.current) : rows.current
     if (shelfBatchState(source, busy, streaming).phase !== "ready") return
+    if (!navigator.onLine) {
+      setDeferredSave({ snapshot: rows.current, validOnly })
+      setStatus("离线中。保持本页打开，恢复网络后将保存已确认的清单。")
+      return
+    }
+    setDeferredSave(null)
     working.current = true
     setBusy("save")
     setStatus("正在匹配商品并保存报价…")
@@ -527,7 +582,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const recording = streaming && visible
   const latestLive = recording && queue.at(-1)?.id === latestLiveId.current ? queue.at(-1) : null
   const reviews = useMemo(() => queue.filter(r => !r.price && !r.attempted && r.priceMessage), [queue])
-  const review = reviews[cursor % reviews.length]
+  const review = reviews.length ? reviews[cursor % reviews.length] : null
   const canCapture = Boolean(selectedStore) && !busy && !recording
   function editPrice(id, value) {
     value = value.normalize("NFKC").trim()
@@ -537,10 +592,12 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       : row), false)
   }
 
+  if (restoring) return <p role="status">正在恢复本机草稿…</p>
   return <div className="grid items-start gap-4 xl:grid-cols-[minmax(25rem,1.15fr)_minmax(0,1fr)]">
-    <SaveNotice notice={notice} />
-    <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-3 sm:p-5 xl:sticky xl:top-4">
-      <h2 className="flex items-center gap-2 text-lg font-semibold"><ScanLine aria-hidden="true" className="size-5 text-primary" />价签快速录价</h2>
+    {!recording && <SaveNotice notice={notice} />}
+    <section data-capture={recording || undefined} className="min-w-0 space-y-3 rounded-2xl border bg-card p-3 sm:p-5 xl:sticky xl:top-4">
+      {diskError && <p role="alert">{diskError}</p>}
+      <h2 hidden={recording} className="flex items-center gap-2 text-lg font-semibold"><ScanLine aria-hidden="true" className="size-5 text-primary" />价签快速录价</h2>
       {recording && <p className="flex items-center gap-2 text-sm"><Store className="size-4 shrink-0 text-primary" />{selectedStore?.name}</p>}
       <div className={recording ? "hidden" : "grid gap-2 sm:grid-cols-2 xl:grid-cols-1"}>
         <label className="space-y-1 text-sm font-medium"><span>搜索门店</span>
@@ -581,7 +638,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput)}><Camera />拍价签</Button>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(galleryInput)}><Image />选照片</Button>
       </div>}
-      {cameraStatus && <p role="status" className="text-sm">{cameraStatus}</p>}
+      {!recording && cameraStatus && <p role="status" className="text-sm">{cameraStatus}</p>}
       {!recording && busy === "scan" && liveJobs.current.count > 0 && <p role="status">正在核对剩余价签，请保持页面打开…</p>}
       {busy === "scan" && !recording && status && <p role="status" className="text-sm text-primary">{status}</p>}
       {recording && <p className="text-sm tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {liveJobs.current.count} · 待复核 {reviews.length}</p>}
@@ -594,11 +651,11 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       </p>}
       {recording && <ShelfStream onCapture={captureLive} onSample={sampleLive} onStop={(message) => { setStreaming(false); setCameraStatus(message) }} />}
       {recording && <div className="sticky bottom-0 z-10 -mx-3 border-t bg-card/95 px-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] pt-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0">
-        <Button size="lg" className="min-h-14 w-full" onClick={() => { setStreaming(false); setCameraStatus("已停止扫描，可以核对并保存。") }}>停止扫描 · 核对价格</Button>
+        <button type="button" className="min-h-14 w-full rounded-full bg-white font-semibold text-black" onClick={() => { setStreaming(false); setCameraStatus("已停止扫描，可以核对并保存。") }}>结束并复核</button>
       </div>}
     </section>
 
-    <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">
+    <section hidden={recording} className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">批量录入 <span className="ml-1 rounded-md bg-muted px-2 py-1 text-xs font-medium tabular-nums">{queue.length} 行</span></h2>
         <Button variant="outline" className="min-h-11" disabled={!canCapture} onClick={() => {
@@ -617,6 +674,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
           <Button disabled={!paste.trim() || !canCapture} onClick={() => importList(paste)}>加入列表</Button>
         </div>
       </details>
+      {deferredSave && <Button variant="outline" onClick={() => { setDeferredSave(null); setStatus("已取消联网保存，草稿已保留。") }}>取消联网保存</Button>}
       {draftWarning && <p role="status" className="text-sm text-destructive">{draftWarning}</p>}
       {status && (busy !== "scan" || recording) && <p role="status" className="rounded-lg bg-muted px-3 py-2 text-sm">{status}</p>}
       {receipt && !recording && <ShelfSaveReceipt key={receipt.time.getTime()} receipt={receipt} />}

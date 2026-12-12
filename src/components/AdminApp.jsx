@@ -8,7 +8,6 @@ import CommercialProductSearch from "@/components/CommercialProductSearch"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { GlassButton } from "@/components/liquid-glass/glass-button"
-import { GlassCard } from "@/components/liquid-glass/glass-card"
 import { Input } from "@/components/ui/input"
 import {
   adminAdjustCredits,
@@ -229,7 +228,7 @@ function AffiliateReportWorkspace({ data = {}, form, setForm, onSave }) {
   return <section className="border-t pt-6 lg:col-span-2"><p className="text-sm text-muted-foreground">楽天官方成果报表</p><p className="mt-2 text-sm text-muted-foreground">按报表周期录入汇总值；相同合作方、周期和状态会直接更新。</p><Metrics items={metrics} columns={4} /><div className="mt-8 grid gap-10 lg:grid-cols-[0.8fr_1.2fr]"><form onSubmit={onSave} className="space-y-4"><div className="grid gap-4 sm:grid-cols-2"><FormInput label="开始日期" field="period_start" form={form} setForm={setForm} type="date" required /><FormInput label="结束日期" field="period_end" form={form} setForm={setForm} type="date" required /></div><div className="grid gap-4 sm:grid-cols-2"><FormInput label="合作方" field="partner" form={form} setForm={setForm} pattern={String.raw`[a-z0-9_\-]{2,40}`} required /><Field label="成果状态"><select value={form.result_status} onChange={(event) => setForm({ ...form, result_status: event.target.value })} className="h-11 w-full rounded-lg border bg-background px-3 text-sm"><option value="pending">未确定</option><option value="confirmed">已确定</option><option value="discarded">已作废</option></select></Field></div><div className="grid grid-cols-2 gap-4">{[["点击", "clicks"], ["订单", "orders"], ["销售额（日元）", "sales_yen"], ["佣金（日元）", "commission_yen"]].map(([label, key]) => <Field key={key} label={label}><Input type="number" min="0" step="1" value={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.value })} required /></Field>)}</div><FormInput label="备注" field="note" form={form} setForm={setForm} maxLength={500} /><Button type="submit"><Save /> 保存周期汇总</Button></form><div className="divide-y border-y">{items.length ? items.map((item) => <GlassAction type="button" key={item.id} onClick={() => setForm({ partner: item.partner, period_start: item.period_start, period_end: item.period_end, result_status: item.result_status, clicks: String(item.clicks), orders: String(item.orders), sales_yen: String(item.sales_yen), commission_yen: String(item.commission_yen), note: item.note || "" })} className="flex min-h-16 w-full items-center justify-between gap-4 py-3 text-left transition-colors hover:text-primary"><span className="min-w-0"><span className="block font-medium">{item.period_start} ～ {item.period_end}</span><span className="mt-1 block truncate text-xs text-muted-foreground">{item.partner} · {statusLabel[item.result_status] || item.result_status} · {item.orders} 单</span></span><span className="shrink-0 text-right"><span className="block font-mono font-semibold">{formatPrice(item.commission_yen)}</span><span className="mt-1 block text-xs text-muted-foreground">佣金</span></span></GlassAction>) : <p className="py-10 text-center text-sm text-muted-foreground">尚未录入成果报表。</p>}</div></div></section>
 }
 
-const tabs = [["shelf", "快速录价", ScanLine], ["review", "审核", PackageCheck], ["products", "商品", Boxes], ["stores", "门店", Building2], ["prices", "价格", Tags], ["business", "业务", Activity]]
+const tabs = [["shelf", "采集", ScanLine], ["review", "复核", PackageCheck], ["products", "商品", Boxes], ["stores", "门店", Building2], ["prices", "价格", Tags], ["business", "业务", Activity]]
 
 function tabFromAddress() {
   const name = typeof window === "undefined" ? "" : window.location.hash.slice(1)
@@ -316,6 +315,8 @@ export default function AdminApp() {
   const mutation = useRef(false)
   const productSearch = useRef({ query: "", version: 0 })
   const storeSearch = useRef({ query: "", version: 0 })
+  const managing = tab !== "shelf" && tab !== "review"
+  const primary = [...tabs.slice(0, 2), [managing ? tab : "products", "管理", Boxes]]
   const scope = tab === "shelf" ? "shelf" : tab === "business" ? "business" : "catalog"
 
   useEffect(() => {
@@ -560,22 +561,25 @@ export default function AdminApp() {
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">管理工作台</h1>
           {tab !== "shelf" && <GlassButton size="lg" pull={false} onClick={refresh} disabled={busy || dataLoading}><RefreshCw className={dataLoading ? "animate-spin" : ""} /> 刷新</GlassButton>}
         </header>
-        <GlassCard className="admin-tabs flex gap-1 overflow-x-auto rounded-2xl p-1.5" role="tablist" aria-label="管理功能">
-          {tabs.map(([value, label, Icon], i) => <GlassAction key={value} type="button" disabled={busy} id={`admin-tab-${value}`} role="tab" tabIndex={tab === value ? 0 : -1}
+        <div className="admin-tabs flex gap-1 overflow-x-auto rounded-2xl p-1.5" role="tablist" aria-label="管理功能">
+          {primary.map(([value, label, Icon], i) => <GlassAction key={value} type="button" disabled={busy} id={`admin-tab-${value}`} role="tab" tabIndex={tab === value ? 0 : -1}
             aria-selected={tab === value} aria-controls={`admin-panel-${value}`}
             aria-description={value === "review" && pendingReviews > 0 ? `待审核 ${pendingReviews} 条` : undefined}
-            className="flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 text-sm font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-primary aria-selected:text-primary-foreground"
+            className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-sm font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-selected:bg-primary aria-selected:text-primary-foreground"
             onClick={() => setTab(value)} onKeyDown={event => {
-              const target = { ArrowRight: (i+1) % tabs.length, ArrowLeft: (i+tabs.length-1) % tabs.length, Home: 0, End: tabs.length-1 }[event.key]
+              const target = { ArrowRight: (i+1) % primary.length, ArrowLeft: (i+primary.length-1) % primary.length, Home: 0, End: primary.length-1 }[event.key]
               if (target === undefined) return
               event.preventDefault()
-              const [next] = tabs[target]
+              const [next] = primary[target]
               setTab(next)
               document.getElementById("admin-tab-" + next)?.focus()
             }}><Icon aria-hidden="true" className="size-4 shrink-0" />{label}
               {value === "review" && pendingReviews > 0 && <span aria-hidden="true" className="rounded-full bg-current/10 px-1.5 text-xs tabular-nums">{pendingReviews > 99 ? "99+" : pendingReviews}</span>}
             </GlassAction>)}
-        </GlassCard>
+        </div>
+        {managing && <nav aria-label="数据管理" className="mt-3 flex flex-wrap gap-2">
+          {tabs.slice(2).map(([value,label]) => <Button key={value} size="sm" variant={tab === value ? "default" : "outline"} aria-pressed={tab === value} disabled={busy} onClick={() => setTab(value)}>{label}</Button>)}
+        </nav>}
         <div inert={busy || undefined} aria-busy={busy} className={busy ? "opacity-70" : ""}>
         {status && <div className="mt-6 rounded-xl border bg-card px-4 py-3 text-sm" role="status">{status}</div>}
         {dataLoading && <p className="mt-4 text-sm text-muted-foreground" role="status">正在加载当前工作区…</p>}

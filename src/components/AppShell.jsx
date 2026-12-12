@@ -1,20 +1,10 @@
 import { GlassAction } from "@/components/ui/button"
 import { useEffect, useState } from "react"
-import { Moon, ScanLine, Search, ShieldCheck, Sun, UserRound } from "lucide-react"
+import { ScanLine, Search, ShieldCheck, UserRound } from "lucide-react"
 
 import BrandLink from "@/components/BrandLink"
-import { Button } from "@/components/ui/button"
 import { GlassCard } from "@/components/liquid-glass/glass-card"
 import { appPath } from "@/lib/paths.mjs"
-
-function ThemeButton() {
-  const toggle = () => {
-    const next = !document.documentElement.classList.contains("dark")
-    document.documentElement.classList.toggle("dark", next)
-    try { localStorage.setItem("theme", next ? "dark" : "light") } catch {}
-  }
-  return <Button variant="ghost" size="icon" className="size-11" onClick={toggle} aria-label="切换颜色模式"><Moon className="dark:hidden" /><Sun className="hidden dark:block" /></Button>
-}
 
 function NavAction({ icon: Icon, label, name = label, href, onClick, current, primary }) {
   const props = { className: primary ? "app-tab app-tab-scan" : "app-tab", "aria-label": name, "aria-current": current ? "location" : undefined }
@@ -33,7 +23,7 @@ export function SiteHeader({ session, isAdmin, catalogHref = appPath("/"), onSea
       <BrandLink />
       <div className="flex items-center gap-1">
         {isAdmin && <NavAction href={appPath("/admin/")} icon={ShieldCheck} label="管理" name="管理后台" current={active === "admin"} />}
-        <ThemeButton />
+
       </div>
     </header>
     <nav className="app-nav" aria-label="主导航">

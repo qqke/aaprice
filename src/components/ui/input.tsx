@@ -1,13 +1,10 @@
-import { GlassLayer } from "@/components/liquid-glass/glass-layer"
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
 
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
-  const [focused, setFocused] = React.useState(false)
   return (
     <span data-glass-host="" className="glass-field">
-      {focused && <GlassLayer material="tinted" swell={false} />}
     <input
       type={type}
       data-slot="input"
@@ -16,8 +13,6 @@ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
         className
       )}
       {...props}
-      onFocus={event => { setFocused(true); props.onFocus?.(event) }}
-      onBlur={event => { setFocused(false); props.onBlur?.(event) }}
     />
     </span>
   )

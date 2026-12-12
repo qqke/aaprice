@@ -12,13 +12,13 @@ import { GlassButton } from "@/components/liquid-glass/glass-button"
 import { GlassCard } from "@/components/liquid-glass/glass-card"
 import { Input } from "@/components/ui/input"
 import {
-  fetchCreditSummary,
+
   fetchCommercialOffers,
   fetchCurrentProfile,
   fetchFavorites,
   fetchStoresByIds,
   fetchPersonalLogs,
-  fetchPricesForProduct,
+  fetchStoreQuotes,
   fetchProductById,
   fetchPublicPricePreview,
   friendlyApiError,
@@ -53,7 +53,7 @@ export default function ProductApp() {
   const [stores, setStores] = useState([])
   const [favorites, setFavorites] = useState([])
   const [logs, setLogs] = useState([])
-  const [credit, setCredit] = useState(null)
+
   const [pricePreview, setPricePreview] = useState(null)
   const [previewError, setPreviewError] = useState("")
   const [commercialOffer, setCommercialOffer] = useState(null)
@@ -75,14 +75,13 @@ export default function ProductApp() {
   const [status, setStatus] = useState("")
   const [storeSearch, setStoreSearch] = useState("")
   const [visibleStoreLimit, setVisibleStoreLimit] = useState(20)
-  const [historyLimit, setHistoryLimit] = useState(12)
   const [recordOpen, setRecordOpen] = useState(recordIntent || taskFlow || Boolean(scannedPrice) || (typeof window !== "undefined" && window.location.hash === "#record-price"))
   const [form, setForm] = useState({ store_id: requestedStoreId, price_yen: /^\d+$/.test(scannedPrice) ? scannedPrice : "", note: "", evidence_url: "", share_to_public: taskFlow })
   const storeSearchResult = useStoreSearch(storeSearch, { enabled: Boolean(session), location, physicalOnly: true })
 
   const loadPrivate = async (id, activeSession) => {
-    const [storeResult, favoriteResult, logResult, summaryResult] = await Promise.allSettled([
-      fetchStoresByIds(requestedStoreId ? [requestedStoreId] : []), fetchFavorites(activeSession.user.id), fetchPersonalLogs(activeSession.user.id), fetchCreditSummary(),
+    const [storeResult, favoriteResult, logResult] = await Promise.allSettled([
+      fetchStoresByIds(requestedStoreId ? [requestedStoreId] : []), fetchFavorites(activeSession.user.id), fetchPersonalLogs(activeSession.user.id),
     ])
     const validStores = storeResult.status === "fulfilled" ? storeResult.value.filter(store => !isOnlineStore(store)) : []
     setStores(validStores)
@@ -95,22 +94,22 @@ export default function ProductApp() {
       if (favoriteResult.value.some((item) => item.entity_type === "product" && String(item.entity_id) === String(id))) void recordTelemetryEvent("favorite_revisited", { entity_type: "product", product_id: id }).catch(() => {})
     }
     if (logResult.status === "fulfilled") setLogs(logResult.value.filter((item) => String(item.product_id) === String(id)))
-    if (summaryResult.status === "fulfilled") setCredit(summaryResult.value)
-    const failed = [storeResult, favoriteResult, logResult, summaryResult].find((result) => result.status === "rejected")
+
+    const failed = [storeResult, favoriteResult, logResult].find((result) => result.status === "rejected")
     if (failed) setStatus(friendlyApiError(failed.reason))
   }
 
   const loadPrices = async () => {
-    if (!session || priceLoading) return
+    if (priceLoading) return
     setPriceLoading(true)
     setStatus("")
     try {
-      const rows = await fetchPricesForProduct(productId, { token: session.access_token, lat: location?.lat, lng: location?.lng })
+      const rows = await fetchStoreQuotes(productId)
       setPriceRows(rows)
       setPricesLoaded(true)
       const offerCount = offersFromPriceRows(rows).length
       void recordTelemetryEvent(offerCount ? "price_query_succeeded" : "price_query_empty", { product_id: productId, offer_count: offerCount, has_location: Boolean(location) }).catch(() => {})
-      fetchCreditSummary().then(setCredit).catch(() => {})
+
     } catch (error) { setStatus(friendlyApiError(error)) } finally { setPriceLoading(false) }
   }
 
@@ -130,6 +129,7 @@ export default function ProductApp() {
         setProduct(mappedProduct)
         setLoading(false)
         recordRecentView(mappedProduct)
+        void loadPrices()
         void recordTelemetryEvent("product_viewed", { product_id: productId }).catch(() => {})
         fetchCommercialOffers([productId]).then((rows) => {
           if (!active) return
@@ -174,11 +174,7 @@ export default function ProductApp() {
   const stats = pricedProduct ? getPriceStats(pricedProduct) : null
   const closestOfferId = getClosestOffer({ offers }, location)?.id || null
   const recommendedOffer = offers.find(({ id }) => String(id) === String(closestOfferId)) || stats?.bestOffer
-  const freePriceQueriesRemaining = credit ? Math.max(0, Number(credit.daily_free_price_references || 0) - Number(credit.references_today || 0)) : null
-  const priceQueryCost = Math.max(0, Number(credit?.price_reference_cost || 0))
-  const canAffordPriceQuery = freePriceQueriesRemaining === null || freePriceQueriesRemaining > 0 || priceQueryCost === 0 || Number(credit?.balance || 0) >= priceQueryCost
-  const priceQueryCopy = freePriceQueriesRemaining === null ? "主动查询才计入今日价格查询额度。" : freePriceQueriesRemaining > 0 ? `今日还可免费查询 ${freePriceQueriesRemaining} 次；点击后计入额度。` : !canAffordPriceQuery ? `查询需要 ${priceQueryCost} 积分，当前余额 ${Number(credit?.balance || 0)}。可通过补价任务获得积分。` : priceQueryCost > 0 ? `免费额度已用完，本次查询消耗 ${priceQueryCost} 积分。` : "主动查询才计入今日价格查询额度。"
-  const priceQueryLabel = freePriceQueriesRemaining > 0 ? "免费查询报价" : priceQueryCost > 0 ? `用 ${priceQueryCost} 积分查价` : "查询报价"
+
   const productFavorite = favorites.some((item) => item.entity_type === "product" && String(item.entity_id) === String(productId))
   const physicalStores = stores.filter((store) => !isOnlineStore(store))
   const filteredStores = storeSearchResult.rows
@@ -192,7 +188,7 @@ export default function ProductApp() {
     } else if (filteredStores[0]?.id) selectStore(filteredStores[0].id, false)
   }, [form.store_id, filteredStores, location, storeSearch, scanIntent, recordIntent])
   useEffect(() => {
-    if (!scanIntent || !session || location || scanLocationRequested.current) return
+    if (!scanIntent || location || scanLocationRequested.current) return
     scanLocationRequested.current = true
     void locate()
   }, [scanIntent, session, location])
@@ -296,19 +292,17 @@ export default function ProductApp() {
             <div className="aspect-[4/3] bg-muted"><ProductImage src={product.image} sizes="(min-width: 1024px) 40vw, 100vw" width="1200" height="900" alt={product.name} fetchPriority="high" decoding="async" className="h-full w-full bg-white object-contain p-4" /></div>
             <div className="p-6"><div className="flex flex-wrap gap-2"><Badge>{product.category}</Badge>{product.pack !== "规格未登记" && <Badge variant="outline">{product.pack}</Badge>}</div>{product.active !== "商品说明未登记" && <p className="mt-5 text-sm leading-relaxed text-muted-foreground">{product.active}</p>}</div>
           </GlassCard>
-          {credit && <div className="mt-4 flex items-center justify-between rounded-xl border px-4 py-3 text-sm"><span>价格查询额度</span><span className="font-mono">积分 {credit.balance ?? 0}</span></div>}
+
         </div>
 
         <div className="order-1 min-w-0 space-y-5 lg:order-2 lg:space-y-8">
           {product.sourceRow?.needs_details && <p className="rounded-xl border bg-card px-4 py-3 text-sm" role="status">商品已登记，可先记录价格。资料待管理员完善。</p>}
           {status && <p className="rounded-xl border bg-card px-4 py-3 text-sm" role="status" aria-live="polite">{status}</p>}
           {previewError && <div className="rounded-xl border border-destructive/25 bg-destructive/5 p-4" role="alert"><p className="text-sm">价格预览暂时无法加载：{previewError}</p><Button variant="outline" className="mt-3" onClick={() => { setLoading(true); setLoadRetry((value) => value + 1) }}>重试价格预览</Button></div>}
-          {!session ? (
-            <><div className="rounded-3xl border bg-card p-6 shadow-[0_20px_60px_oklch(0.18_0.03_178_/_0.06)]">{pricePreview ? <><p className="text-sm text-muted-foreground">匿名价格预览</p><div className="mt-2 flex flex-wrap items-end justify-between gap-4"><div><p className="font-mono text-3xl font-semibold">{formatPrice(pricePreview.minPrice)}</p><p className="mt-2 text-sm text-muted-foreground">{pricePreview.storeCount} 个报价来源 · {getPriceFreshness(pricePreview.latestCollectedAt).label}</p></div><Button asChild className="hidden lg:inline-flex"><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)} onClick={() => void recordTelemetryEvent("login_prompt_clicked", { source: "price_preview", product_id: productId }).catch(() => {})}>登录查看报价</a></Button></div><p className="mt-5 border-t pt-4 text-xs leading-relaxed text-muted-foreground">仅展示近期最低价概览。登录后可查看报价来源、采集时间和完整记录。</p></> : <><h2 className="text-xl font-semibold">{previewError ? "价格预览暂不可用" : "暂无近期价格预览"}</h2><p className="mt-2 text-sm text-muted-foreground">{previewError ? "请先重试价格预览，或登录后查询门店价格。" : "当前没有可展示的近期报价。登录后可查询门店价格或记录自己的价格；查询也可能暂无结果。"}</p><Button asChild className="mt-5 hidden lg:inline-flex"><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)} onClick={() => void recordTelemetryEvent("login_prompt_clicked", { source: "product_gate", product_id: productId }).catch(() => {})}>登录继续</a></Button></>}</div><Button variant="outline" onClick={compareProduct}><Scale />加入比价</Button>{commercialSection}</>
-          ) : (
-            <>
+          {!session && (pricePreview || offers.length > 0) && <p className="text-sm text-muted-foreground">匿名价格预览</p>}
+
               <section id="store-prices">
-                {!pricesLoaded && <div className="mb-5 border-b pb-5">{pricePreview ? <><p className="text-sm text-muted-foreground">近期参考价</p><p className="mt-2 font-mono text-3xl font-semibold">{formatPrice(pricePreview.minPrice)}</p><p className="mt-2 text-xs text-muted-foreground">{pricePreview.storeCount} 个报价来源 · {getPriceFreshness(pricePreview.latestCollectedAt).label}</p><p className="mt-2 text-xs leading-relaxed text-muted-foreground">可能包含在线价，不代表附近门店实时价格。</p></> : <p className="text-sm text-muted-foreground">{previewError ? "参考价暂不可用，可重试或查询门店报价。" : "暂无近期价格预览，可继续查询门店报价。"}</p>}</div>}
+                {pricePreview && !offers.length && <p>近期最低价 {formatPrice(pricePreview.minPrice)}</p>}
                 <div className="mb-4 flex flex-wrap items-center gap-2"><p className="text-xs text-muted-foreground" role="status" aria-live="polite">{locationStatus || (location ? "已按附近门店排序，位置 30 分钟后失效。" : "未定位，当前按价格排序。")}</p><Button variant="ghost" size="sm" onClick={locate} disabled={locating}><LocateFixed />{locating ? "正在定位…" : location ? "更新位置" : "按附近排序"}</Button></div>
                 <div className="flex items-end justify-between gap-4"><div><h2 className="text-xl font-semibold">门店报价</h2>{offers.length > 0 && <p className="mt-2 text-sm text-muted-foreground">{offers.length} 个报价来源 · {location && offers.some((offer) => !isOnlineStore(offer)) ? "实体店按距离排序" : "按价格排序"} · <span className={freshness.stale ? "text-amber-700 dark:text-amber-400" : "text-foreground"}>{freshness.label}</span></p>}</div>{priceLoading && <LoaderCircle className="animate-spin text-primary" />}</div>
                 {offers.length ? <><div className="mt-5 divide-y border-y">{offers.toSorted((a, b) => (location ? (a.distance ?? Infinity) - (b.distance ?? Infinity) : a.price - b.price)).map((offer) => {
@@ -316,8 +310,8 @@ export default function ProductApp() {
                   const online = isOnlineStore(offer)
                   const mapUrl = online ? null : getMapUrl(offer)
                   const premium = offer.price - stats.min
-                  return <div key={offer.id} className="flex flex-wrap items-center gap-4 py-5"><div className="grid size-11 place-items-center rounded-xl bg-primary/10 text-primary"><Store className="size-5" /></div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><h3 className="font-medium">{offer.name}</h3>{online && <Badge variant="outline">在线</Badge>}{offer.price === stats.min && <Badge>最低</Badge>}{String(offer.id) === String(closestOfferId) && <Badge variant="outline">最近</Badge>}</div><p className="mt-1 text-xs text-muted-foreground">{online ? "官方在线商店" : offer.address || offer.chain}{offer.distance !== null && !online && ` · ${formatDistance(offer.distance)}`} · {formatDate(offer.sampledAt)}</p></div><div className="ml-auto text-right"><p className="font-mono text-xl font-semibold">{formatPrice(offer.price)}</p><p className="text-xs text-muted-foreground">{offer.member ? "会员价" : online ? "在线价" : "店头价"}{premium > 0 && ` · 比最低多 ${formatPrice(premium)}`}</p></div><Button variant="ghost" size="icon" onClick={() => favoriteStore(offer.id)} aria-label={isFavorite ? `取消收藏 ${offer.name}` : `收藏 ${offer.name}`}><Heart className={isFavorite ? "fill-current text-primary" : ""} /></Button>{mapUrl && <Button asChild variant="outline" size="sm"><a href={mapUrl} target="_blank" rel="noreferrer" aria-label={`在地图查看 ${offer.name}`} onClick={() => void recordTelemetryEvent("map_opened", { product_id: productId, store_id: offer.id }).catch(() => {})}><MapPin />地图</a></Button>}</div>
-                })}</div><p className="mt-3 text-xs leading-relaxed text-muted-foreground">实体店价格请以店头结算为准；在线价可能另有运费、库存与促销条件。</p></> : pricesLoaded ? <div className="mt-5 rounded-2xl border border-dashed p-8 text-center"><p className="text-sm text-muted-foreground">当前没有近期报价，可能是门店暂未采集或价格已过期。</p><Button className="mt-4" variant="outline" onClick={loadPrices} disabled={priceLoading}>{priceLoading ? <LoaderCircle className="animate-spin" /> : <BadgeJapaneseYen />}{priceLoading ? "重新查询中" : "重新查询报价"}</Button></div> : <div className="mt-5 border-t py-5"><p className="text-sm text-muted-foreground">{priceQueryCopy}</p>{canAffordPriceQuery ? <GlassButton material="tinted" size="lg" pull={false} className="mt-4 hidden bg-primary text-primary-foreground lg:inline-flex" onClick={loadPrices} disabled={priceLoading}>{priceLoading ? <LoaderCircle className="animate-spin" /> : <BadgeJapaneseYen />}{priceLoading ? "查询中" : priceQueryLabel}</GlassButton> : <Button asChild className="mt-4"><a href={appPath("/me/#price-tasks")}>查看积分与任务</a></Button>}</div>}
+                  return <div key={offer.id} className="flex flex-wrap items-center gap-4 py-5"><div className="grid size-11 place-items-center rounded-xl bg-primary/10 text-primary"><Store className="size-5" /></div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><h3 className="font-medium">{offer.name}</h3>{online && <Badge variant="outline">在线</Badge>}{offer.price === stats.min && <Badge>最低</Badge>}{String(offer.id) === String(closestOfferId) && <Badge variant="outline">最近</Badge>}</div><p className="mt-1 text-xs text-muted-foreground">{online ? "官方在线商店" : offer.address || offer.chain}{offer.distance !== null && !online && ` · ${formatDistance(offer.distance)}`} · {formatDate(offer.sampledAt)}</p></div><div className="ml-auto text-right"><p className="font-mono text-xl font-semibold">{formatPrice(offer.price)}</p><p className="text-xs text-muted-foreground">{offer.member ? "会员价" : online ? "在线价" : "店头价"}{premium > 0 && ` · 比最低多 ${formatPrice(premium)}`}</p></div>{session && <Button variant="ghost" size="icon" onClick={() => favoriteStore(offer.id)} aria-label={isFavorite ? `取消收藏 ${offer.name}` : `收藏 ${offer.name}`}><Heart className={isFavorite ? "fill-current text-primary" : ""} /></Button>}{mapUrl && <Button asChild variant="outline" size="sm"><a href={mapUrl} target="_blank" rel="noreferrer" aria-label={`在地图查看 ${offer.name}`} onClick={() => void recordTelemetryEvent("map_opened", { product_id: productId, store_id: offer.id }).catch(() => {})}><MapPin />地图</a></Button>}</div>
+                })}</div><p className="mt-3 text-xs leading-relaxed text-muted-foreground">实体店价格请以店头结算为准；在线价可能另有运费、库存与促销条件。</p></> : pricesLoaded ? <div className="mt-5 rounded-2xl border border-dashed p-8 text-center"><p className="text-sm text-muted-foreground">当前没有近期报价，可能是门店暂未采集或价格已过期。</p><Button className="mt-4" variant="outline" onClick={loadPrices} disabled={priceLoading}>{priceLoading ? <LoaderCircle className="animate-spin" /> : <BadgeJapaneseYen />}{priceLoading ? "重新查询中" : "重新查询报价"}</Button></div> : <Button onClick={loadPrices} disabled={priceLoading}>{priceLoading ? "查询中…" : "重新查询"}</Button>}
               </section>
 
               {offers.length > 0 && <section className="grid gap-4 sm:grid-cols-3">
@@ -326,10 +320,10 @@ export default function ProductApp() {
                 <div className="border-t pt-4"><p className="text-sm text-muted-foreground">可见差价</p><p className="mt-2 font-mono text-2xl font-semibold">{formatPrice(stats.saving)}</p></div>
               </section>}
 
-              <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={compareProduct}><Scale />加入比价</Button><Button variant="outline" className="hidden lg:inline-flex" onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} />{productFavorite ? "已收藏" : "收藏"}</Button></div>
+              {session && <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={compareProduct}><Scale />加入比价</Button><Button variant="outline" className="hidden lg:inline-flex" onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} />{productFavorite ? "已收藏" : "收藏"}</Button></div>}
               {commercialSection}
 
-              <details open={recordOpen} onToggle={(event) => setRecordOpen(event.currentTarget.open)} id="record-price" className="scroll-mt-24 rounded-2xl border bg-card p-4 sm:p-6">
+              {session && <details open={recordOpen} onToggle={(event) => setRecordOpen(event.currentTarget.open)} id="record-price" className="scroll-mt-24 rounded-2xl border bg-card p-4 sm:p-6">
                 <summary className="cursor-pointer text-lg font-semibold">{taskFlow ? "完成补价任务" : "记录价格"}</summary><div><p className="mt-2 text-sm text-muted-foreground">{taskFlow ? !form.share_to_public ? "当前仅保存私人记录，不会提交任务审核。" : requestedStoreId ? "任务门店已预选；保存时会同时提交公共价格审核。" : "选择门店并输入价格；保存时会同时提交公共价格审核。" : "只需选择门店并输入价格。"}</p></div>
                 <form onSubmit={savePrice} className="mt-6 grid gap-4 sm:grid-cols-2">
                   {priceField}
@@ -344,21 +338,15 @@ export default function ProductApp() {
                     <div className="mt-4 grid gap-4 sm:grid-cols-2"><label><span className="mb-2 block text-sm font-medium">备注</span><Input value={form.note} onChange={(event) => setForm({ ...form, note: event.target.value })} placeholder="会员价、促销等" /></label><label><span className="mb-2 block text-sm font-medium">凭证 URL</span><Input type="url" value={form.evidence_url} onChange={(event) => setForm({ ...form, evidence_url: event.target.value })} /></label><label className="flex items-center gap-3 self-end pb-2 text-sm"><input type="checkbox" checked={form.share_to_public} onChange={(event) => setForm({ ...form, share_to_public: event.target.checked })} /> 提交公共比价审核</label></div>
                   </details>
                 </form>
-              </details>
-
-              {priceRows.length > 0 && <details>
-                <summary className="cursor-pointer text-lg font-semibold">查看价格历史</summary>
-                <div className="mt-5 divide-y border-y">{priceRows.slice(0, historyLimit).map((row) => <div key={row.id} className="flex items-center justify-between gap-4 py-4"><div><p className="font-medium">{row.stores?.name || row.store_id}</p><p className="mt-1 text-xs text-muted-foreground">{formatDate(row.collected_at)} · {row.source || "unknown"}</p></div><span className="font-mono font-semibold">{formatPrice(row.price_yen)}</span></div>)}</div>
-                {priceRows.length > historyLimit && <Button variant="ghost" className="mt-4" onClick={() => setHistoryLimit((value) => value + 12)}>查看更多记录</Button>}
               </details>}
 
               {logs.length > 0 && <details><summary className="cursor-pointer text-lg font-semibold">查看我的历史记录</summary><div className="mt-5 divide-y border-y">{logs.slice(0, 10).map((log) => <div key={log.id} className="flex items-center justify-between gap-4 py-4"><div><p className="font-medium">{log.stores?.name || "未指定门店"}</p><p className="mt-1 text-xs text-muted-foreground">{log.purchased_at || log.created_at} · {log.note || "无备注"}</p></div><span className="font-mono font-semibold">{formatPrice(log.price_yen)}</span></div>)}</div></details>}
-            </>
-          )}
+
         </div>
       </section>
       <div className="product-mobile-actions fixed inset-x-0 bottom-0 z-30 border-t bg-popover px-4 pt-3 pb-[calc(.75rem+env(safe-area-inset-bottom))] lg:hidden">
-        {session ? <div className="flex gap-2">{recommendedOffer ? isOnlineStore(recommendedOffer) ? <Button asChild className="flex-1"><a href="#store-prices"><BadgeJapaneseYen />在线价 · {formatPrice(recommendedOffer.price)}</a></Button> : <Button asChild className="flex-1"><a href={getMapUrl(recommendedOffer)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "mobile_recommendation", product_id: productId, store_id: recommendedOffer.id }).catch(() => {})}><MapPin />{closestOfferId ? "最近门店" : recommendedOffer.member ? "最低会员价" : "最低价门店"} · {formatPrice(recommendedOffer.price)}</a></Button> : canAffordPriceQuery ? <Button className="flex-1" onClick={loadPrices} disabled={priceLoading}>{priceLoading ? <LoaderCircle className="animate-spin" /> : <BadgeJapaneseYen />}{priceLoading ? "查询中" : priceQueryLabel}</Button> : <Button asChild className="flex-1"><a href={appPath("/me/#price-tasks")}>查看积分与任务</a></Button>}<Button variant="outline" size="icon-lg" aria-label={productFavorite ? "取消收藏商品" : "收藏商品"} aria-pressed={productFavorite} onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} /></Button></div> : <Button asChild className="w-full"><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)} onClick={() => void recordTelemetryEvent("login_prompt_clicked", { source: "mobile_product_gate", product_id: productId }).catch(() => {})}><BadgeJapaneseYen /> 登录查看报价</a></Button>}
+        <div className="flex gap-2">{recommendedOffer ? isOnlineStore(recommendedOffer) ? <Button asChild className="flex-1"><a href="#store-prices"><BadgeJapaneseYen />在线价 · {formatPrice(recommendedOffer.price)}</a></Button> : <Button asChild className="flex-1"><a href={getMapUrl(recommendedOffer)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "mobile_recommendation", product_id: productId, store_id: recommendedOffer.id }).catch(() => {})}><MapPin />{closestOfferId ? "最近门店" : recommendedOffer.member ? "最低会员价" : "最低价门店"} · {formatPrice(recommendedOffer.price)}</a></Button> : <Button className="flex-1" disabled={priceLoading} onClick={loadPrices}>刷新报价</Button>}
+          {session ? <Button variant="outline" size="icon-lg" aria-label="收藏商品" aria-pressed={productFavorite} onClick={favoriteProduct}><Heart /></Button> : <Button asChild variant="outline"><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>登录收藏</a></Button>}</div>
       </div>
     </AppShell>
   )

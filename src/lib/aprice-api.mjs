@@ -292,6 +292,10 @@ export async function searchStores(term = "", limit = 100, offset = 0, { locatio
   } })
 }
 
+export function fetchStoreQuotes(productId) {
+  return rpc("public_store_quotes", { payload: { product_id: productId } })
+}
+
 export async function fetchPricesForProduct(productId, { token, lat, lng, limit = 120 } = {}) {
   if (!String(productId || "").trim()) throw new TypeError("fetchPricesForProduct requires a non-empty productId")
   if (!token) throw new Error("请先登录后再查询门店价格")

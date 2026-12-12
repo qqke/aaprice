@@ -460,66 +460,38 @@ body {
 .site-header a[aria-label="LOWPRICE 首页"] span { font-size: 1.08rem; font-weight: 800; }
 
 .catalog-search-panel {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  min-height: 15rem;
-  border: 1px solid #ffffff38;
-  border-radius: 2rem;
-  color: #f4fffb;
-  background: linear-gradient(125deg, #11313d, #17515a 56%, #277773);
-  box-shadow: 0 26px 65px #0d37402e, inset 0 1px #ffffff45;
-}
-.catalog-search-panel::before {
-  position: absolute;
-  z-index: -1;
-  width: 28rem;
-  height: 28rem;
-  top: -17rem;
-  right: -7rem;
-  border: 1px solid #ffffff35;
-  border-radius: 50%;
-  box-shadow: 0 0 0 5rem #ffffff0b, 0 0 0 10rem #ffffff08;
-  content: "";
-  pointer-events: none;
+  background: transparent;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  gap: .75rem;
 }
 .catalog-search-panel h1 {
-  max-width: 15ch;
-  font-size: clamp(2.3rem, 5.5vw, 4.6rem);
-  line-height: 1.06;
-  letter-spacing: -.065em;
-  text-shadow: 0 2px 22px #03212b4a;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 .catalog-search-panel .search-shell {
-  max-width: 48rem;
-  margin-top: 1.5rem;
-  border: 1px solid #ffffff9c;
-  border-radius: 1.2rem;
-  background: #fff;
-  box-shadow: 0 16px 30px #071f2d40;
+  margin: 0;
+  border-radius: 1.25rem;
+  box-shadow: 0 5px 22px #1034440c;
 }
-.catalog-search-panel .search-shell input { color: #16323b; }
-.catalog-search-panel .search-shell input::placeholder { color: #687b81; }
-.catalog-search-panel .search-shell svg { color: #466771; }
-.catalog-search-panel .search-shell [data-slot="button"] svg { color: inherit; }
-.catalog-search-panel .catalog-location p { color: #d6f2e9; }
-.catalog-search-panel .catalog-location [data-slot="button"] {
-  border-color: #ffffff6e;
-  background: #ffffffdc;
-  color: #163a42;
-}
-
+.catalog-location { gap: .45rem; }
+.catalog-location p { font-size: .75rem; }
+.product-card h3 a::after { content: ""; position: absolute; inset: 0; }
 .product-card {
   border-color: color-mix(in oklab, var(--border) 80%, transparent);
   border-radius: 1.55rem;
   background: var(--app-glass);
   box-shadow: 0 10px 32px color-mix(in oklab, var(--foreground) 6%, transparent), inset 0 1px var(--app-shine);
-  backdrop-filter: blur(16px);
+
   transition: transform 240ms cubic-bezier(.2,.8,.2,1), box-shadow 240ms ease, border-color 240ms ease;
 }
 .product-card[data-selected="true"] { box-shadow: 0 12px 32px color-mix(in oklab, var(--primary) 14%, transparent), inset 0 0 0 1px var(--primary); }
 .product-card h3 { font-size: 1.04rem; }
-.product-card > div:last-child { background: color-mix(in oklab, var(--secondary) 32%, transparent); }
+
 .page-heading, .app-frame section > .glass-surface { box-shadow: 0 22px 60px color-mix(in oklab, var(--foreground) 9%, transparent); }
 .page-heading h1 { font-size: clamp(1.75rem, 3vw, 2.7rem); letter-spacing: -.055em; }
 .app-frame [data-slot="input"], .app-frame select, .app-frame textarea {
@@ -559,7 +531,7 @@ body {
 }
 @media (max-width: 639px) {
   :root { --app-nav-height: calc(5rem + env(safe-area-inset-bottom)); }
-  .catalog-search-panel { min-height: 0; padding: 1.6rem 1.25rem; }
+  .catalog-search-panel { padding: 0; }
   .catalog-search-panel h1 { max-width: none; font-size: clamp(2.35rem, 12vw, 3.5rem); }
   .app-nav {
     inset: auto max(.75rem, env(safe-area-inset-right)) max(.5rem, env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left));
@@ -605,7 +577,7 @@ body {
 }
 .glass-field:focus-within { outline: 2px solid var(--ring); outline-offset: 2px; }
 .glass-field > input[data-slot="input"] { background: transparent; border-radius: inherit; }
-.search-shell .glass-field { background: white; color: #16323b; }
+.search-shell .glass-field { background: var(--card); color: var(--foreground); }
 .search-shell .glass-field input { background: transparent; }
 .search-shell .glass-field:focus-within { outline: none; }
 .search-shell:focus-within { outline: 3px solid #7fe6cf; outline-offset: 3px; }
@@ -656,3 +628,32 @@ body:not(:has(.app-frame)) main > div.max-w-xl, .legal-glass ~ main > header {
 
 .legal-glass ~ main section { border-color: var(--border); padding-block: 1.25rem; }
 [role="status"].fixed.bg-popover { background: var(--app-glass); backdrop-filter: blur(24px); border-radius: 1.5rem; }
+
+/* Keep capture controls in the viewport even when the camera is rotated. */
+html:has([data-capture]) { overflow: hidden; }
+body:has([data-capture]) :is(.app-topbar,.app-nav,.admin-tabs,footer) { display: none; }
+.app-frame section[data-capture] {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: auto;
+  padding: max(.65rem,env(safe-area-inset-top)) 1rem max(.65rem,env(safe-area-inset-bottom));
+  border: none;
+  border-radius: 0;
+  background: #081b21;
+  color: #f0fcff;
+  --muted: #18343c;
+}
+[data-capture] > h2, [data-capture] [hidden] { display: none; }
+[data-capture] > .sticky { position: static; background: transparent; backdrop-filter: none; border: none; padding-block: 0; }
+.capture-camera { display: flex; flex: 1; flex-direction: column; min-height: 15rem; gap: .65rem; }
+.capture-camera > .relative { flex: 1; min-height: 9rem; max-height: none; width: 100%; aspect-ratio: auto; }
+.capture-camera [role="status"] { min-height: 0; padding: .5rem .75rem; }
+@media (orientation: landscape) and (max-height: 540px) {
+  .app-frame section[data-capture] { padding-left: 59vw; }
+  .capture-camera > .relative { position: fixed; inset: 2vh auto auto 1vw; width: 56vw; height: 96dvh; }
+  .capture-camera { min-height: auto; }
+}
