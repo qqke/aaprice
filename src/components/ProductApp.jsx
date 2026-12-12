@@ -20,7 +20,7 @@ import {
   fetchPersonalLogs,
   fetchStoreQuotes,
   fetchProductById,
-  fetchPublicPricePreview,
+  fetchPublicCatalogPricePreviews,
   friendlyApiError,
   getSession,
   mapProductRow,
@@ -110,7 +110,16 @@ export default function ProductApp() {
       const offerCount = offersFromPriceRows(rows).length
       void recordTelemetryEvent(offerCount ? "price_query_succeeded" : "price_query_empty", { product_id: productId, offer_count: offerCount, has_location: Boolean(location) }).catch(() => {})
 
-    } catch (error) { setStatus(friendlyApiError(error)) } finally { setPriceLoading(false) }
+      setPricePreview(null)
+      setPreviewError("")
+      if (offerCount) void recordTelemetryEvent("public_price_preview_seen", { product_id: productId, store_count: offerCount }).catch(() => {})
+    } catch (error) {
+      setStatus(friendlyApiError(error))
+      try {
+        const previews = await fetchPublicCatalogPricePreviews([productId])
+        setPricePreview(previews[productId] || null)
+      } catch (previewFailure) { setPreviewError(friendlyApiError(previewFailure)) }
+    } finally { setPriceLoading(false) }
   }
 
   useEffect(() => {
@@ -145,11 +154,6 @@ export default function ProductApp() {
           setProfile(currentProfile)
           await loadPrivate(productId, activeSession)
         }
-        setPreviewError("")
-        const preview = await fetchPublicPricePreview(productId).catch((error) => { if (active) setPreviewError(friendlyApiError(error)); return null })
-        if (!active) return
-        setPricePreview(preview)
-        if (preview) void recordTelemetryEvent("public_price_preview_seen", { product_id: productId, store_count: preview.storeCount }).catch(() => {})
       } catch (error) {
         if (active) setStatus(friendlyApiError(error))
       } finally {
