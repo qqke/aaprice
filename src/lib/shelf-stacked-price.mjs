@@ -290,3 +290,78 @@ export async function readStackedShelfPrice(worker, source, barcode) {
   if (bands.length === 1) return { price: await readBand(worker, source, bands[0]), ambiguous: false }
   return { price: "", ambiguous: false }
 }
+// Locate black numerals by ink projection, not by the absolute photo dimensions.
+// A gap across a row can be glare from a transparent shelf rail.
+function blackAmount(source, barcode, bounds, limits) {
+  const span = barcode.width * source.width
+  const cx = (barcode.x + barcode.width / 2) * source.width
+  const cy = barcode.y * source.height
+  const [x0, y0, x1, y1, minHeight] = bounds
+  const left = Math.max(limits[0] * source.width, cx + x0 * span)
+  const right = Math.min(limits[1] * source.width, cx + x1 * span)
+  const region = crop(source, left, cy + y0 * span, right - left, (y1 - y0) * span)
+  if (!region) return
+  const { out, sx } = region, w = out.width, h = out.height
+  const pixels = out.getContext("2d").getImageData(0, 0, w, h).data
+  out.width = out.height = 0
+  const unit = span / sx
+  const dark = i => pixels[i*4+1] < 135 && pixels[i*4] < 160 && pixels[i*4+2] < 160
+  const rows = new Uint16Array(h)
+  for (let i = 0; i < w*h; i++) if (dark(i)) rows[Math.floor(i/w)]++
+  const bands = runs(rows, w * .16, Math.floor(unit * minHeight * .3))
+    .filter(([a,b]) => b-a >= Math.max(10, unit * minHeight))
+  if (bands.length !== 1) return
+  const [top,bottom] = bands[0], height = bottom - top
+  const cols = new Uint16Array(w)
+  for (let y=top;y<bottom;y++) for (let x=0;x<w;x++) if (dark(y*w+x)) cols[x]++
+  // Ignore narrow shelf borders touching the crop, without stripping interior ones.
+  for (const [a,b] of runs(cols, height * .24, 1)) {
+    if ((a === 0 || b === w) && b-a < height * .17) cols.fill(0,a,b)
+  }
+  const groups = runs(cols, height * .24, Math.ceil(height * .25))
+    .filter(([a,b]) => b-a >= height * 1.25 && b-a <= height * 4.5)
+  if (groups.length !== 1) return
+  const [start,end] = groups[0]
+  const pad = Math.ceil(height * .05)
+  const target = document.createElement("canvas")
+  target.width = Math.round((end-start+2*pad)*80/(height+2*pad))+32
+  target.height = 112
+  const ctx = target.getContext("2d")
+  ctx.fillStyle = "white"
+  ctx.fillRect(0,0,target.width,112)
+  ctx.drawImage(source,region.left+(start-pad)*sx,region.top+(top-pad)*region.sy,
+    (end-start+2*pad)*sx,(height+2*pad)*region.sy,16,16,target.width-32,80)
+  const image = ctx.getImageData(0,0,target.width,112)
+  for (let i=0;i<image.data.length;i+=4) {
+    image.data[i]=image.data[i+1]=image.data[i+2]=image.data[i+1]<135 ? 0 : 255
+  }
+  ctx.putImageData(image,0,0)
+  return target
+}
+
+export async function readBlackShelfPrice(worker, source, barcode, left=0, right=1) {
+  if (!barcode?.width || barcode.width * source.width < 60) return ""
+  // Standard: both amounts above JAN. Promotion: net to left, gross below JAN.
+  for (const [base, gross] of [
+    [[-.98,-1.48,.44,-.67,.36],[-.42,-.64,.4,-.155,.22]],
+    [[-2.02,-.04,-.51,.65,.36],[-.2,.42,.35,.66,.11]],
+    [[-1.62,-.035,-.45,.49,.28],[-.22,.32,.22,.49,.085]],
+  ]) {
+    const lower = blackAmount(source,barcode,gross,[left,right])
+    if (!lower) continue
+    const upper = blackAmount(source,barcode,base,[left,right])
+    try {
+      if (!upper) continue
+      const net = await worker.recognize(upper,{tessedit_pageseg_mode:"7"})
+      if (numericTokens(net.data.text).length !== 1) continue
+      const taxed = await worker.recognize(lower,{tessedit_pageseg_mode:"7"})
+      if (numericTokens(taxed.data.text).length !== 1) continue
+      const result = printedGross(net.data.text,taxed.data.text)
+      if (result) return result
+    } finally {
+      lower.width = lower.height = 0
+      if (upper) upper.width = upper.height = 0
+    }
+  }
+  return ""
+}

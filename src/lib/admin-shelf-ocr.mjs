@@ -1,4 +1,5 @@
-import { readPriceAboveBarcode, readSideBySideShelfPrice, readStackedShelfPrice } from "./shelf-stacked-price.mjs"
+import { findPhotoBarcodes } from "./shelf-barcodes.mjs"
+import { readBlackShelfPrice, readPriceAboveBarcode, readSideBySideShelfPrice, readStackedShelfPrice } from "./shelf-stacked-price.mjs"
 import { preferredShelfPrice } from "./admin-shelf-scan.mjs"
 import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
 import { appPath } from "./paths.mjs"
@@ -42,6 +43,25 @@ export async function createShelfPriceWorker() {
 export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, barcode, evidence, preferred } = {}) {
   if (!worker || !canvas?.width || !canvas?.height) return ""
   if (!priceOnly) {
+    // A decoder may return only one JAN even when several tags are visible.
+    // Never fall back to a whole-frame price in that case.
+    const boxes = !barcode || barcode.width < .4 ? findPhotoBarcodes(canvas) : []
+    const anchor = barcode && boxes.find(box => {
+      const x = (barcode.x + barcode.width / 2) * canvas.width
+      const y = barcode.y * canvas.height
+      return x >= box.left && x <= box.right && y >= box.top - 12 && y <= box.bottom + 12
+    })
+    if (boxes.length > 1 && !anchor) return ""
+    const box = anchor || (!barcode && boxes.length === 1 ? boxes[0] : null)
+    const detected = box && { x: box.left / canvas.width, width: (box.right-box.left)/canvas.width,
+      y: (box.top+box.bottom)/(2*canvas.height) }
+    const black = await readBlackShelfPrice(worker, canvas, detected || barcode) ||
+      (detected && barcode ? await readBlackShelfPrice(worker, canvas, barcode) : "")
+    if (black) {
+      if (evidence) evidence.layout = "black"
+      return black
+    }
+    if (boxes.length > 1) return ""
     const stacked = await readStackedShelfPrice(worker, canvas, barcode)
     if (stacked.price || stacked.ambiguous) {
       if (stacked.price && evidence) evidence.layout = "stacked"
