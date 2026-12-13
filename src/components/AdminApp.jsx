@@ -431,7 +431,7 @@ export default function AdminApp() {
     <AppShell session={session} profile={profile}>
       <section className="mx-auto max-w-[1320px] px-3 pb-24 sm:px-6 lg:px-8">
         <header className="flex items-center justify-between gap-3 py-4 sm:py-6">
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">管理工作台</h1>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{tab === "shelf" ? "门店录价" : "管理工作台"}</h1>
           {tab !== "shelf" && <GlassButton size="lg" pull={false} onClick={refresh} disabled={busy || dataLoading}><RefreshCw className={dataLoading ? "animate-spin" : ""} /> 刷新</GlassButton>}
         </header>
         <div className="admin-tabs flex gap-1 overflow-x-auto rounded-2xl p-1.5" role="tablist" aria-label="管理功能">
@@ -464,7 +464,7 @@ export default function AdminApp() {
         </div>}
         {tab !== "shelf" && <details className="mt-4 rounded-xl border bg-card px-4" aria-label="运营待办概览"><summary className="cursor-pointer py-3 text-sm font-medium">运营待办概览</summary><div className="grid grid-cols-2 gap-3 pb-4 sm:grid-cols-5">{operations.map(([label, value, target]) => <GlassAction type="button" key={label} onClick={() => setTab(target)} className="min-h-16 border-t pt-3 text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><span className="block text-xs text-muted-foreground">{label}</span><span className="mt-1 block font-mono text-2xl font-semibold">{value}</span></GlassAction>)}</div></details>}
 
-        {shelfPricesOpened && <div id="admin-panel-shelf" role="tabpanel" aria-labelledby="admin-tab-shelf" hidden={tab !== "shelf"} className="mt-6">
+        {shelfPricesOpened && <div id="admin-panel-shelf" role="tabpanel" aria-labelledby="admin-tab-shelf" hidden={tab !== "shelf"} className="mt-3">
           <AdminShelfPrices key={session.user.id} userId={session.user.id} loadedStores={stores} visible={tab === "shelf"} onSaved={refresh} />
         </div>}
 

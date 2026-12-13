@@ -6,7 +6,6 @@ import useStoreSearch from "@/components/useStoreSearch"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { GlassButton } from "@/components/liquid-glass/glass-button"
-import { GlassCard } from "@/components/liquid-glass/glass-card"
 import { Input } from "@/components/ui/input"
 import {
   changePassword,
@@ -303,22 +302,19 @@ export default function MeApp() {
   const reviewLabels = { pending: "待审核", approved: "已通过", rejected: "未通过" }
 
   if (loading) return <AppShell title="个人中心"><AppLoading label="正在同步账户" /></AppShell>
-  if (!session) return <AppShell eyebrow="个人中心" title="登录后管理自己的价格。" description="收藏、价格记录和降价提醒会同步到你的 LOWPRICE 账号。"><div className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8"><Button asChild><a href={appPath(`/login/?redirect=${encodeURIComponent(appPath("/me/"))}`)}>登录或注册</a></Button></div></AppShell>
+  if (!session) return <AppShell eyebrow="个人中心" title="收藏商品，跟踪降价" description="收藏、价格记录和降价提醒会同步到你的 LOWPRICE 账号。"><div className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8"><Button asChild><a href={appPath(`/login/?redirect=${encodeURIComponent(appPath("/me/"))}`)}>登录或注册</a></Button></div></AppShell>
 
   return (
-    <AppShell title={profile?.full_name || "我的账户"} description={session.user.email} session={session} profile={profile} actions={<div className="flex flex-wrap gap-2"><GlassButton size="lg" pull={false} onClick={exportAccountData} disabled={exporting}><Download /> 导出数据</GlassButton><GlassButton size="lg" pull={false} onClick={logout}><LogOut /> 退出登录</GlassButton></div>}>
+    <AppShell title={profile?.full_name || "我的账户"} description={session.user.email} session={session} profile={profile} actions={<div className="flex flex-wrap gap-2"><Button asChild><a href="#quick-log">快速记价</a></Button>
+      <Button asChild variant="outline"><a href={appPath("/scan/")}>扫码查价</a></Button></div>}>
       <section className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8">
         {status && <div className="mb-6 rounded-2xl border bg-card px-4 py-3 text-sm shadow-sm" role="status">{status}</div>}
 
-        <GlassCard className="app-enter grid grid-cols-3 gap-2 rounded-2xl p-3 sm:gap-4 sm:p-5">
-          {[["最近浏览", recentViews.length], ["已加载记录", logs.length], ["收藏", favorites.length]].map(([label, value]) => <div key={label} className="min-w-0 rounded-xl bg-muted/50 px-2 py-3 sm:px-5"><p className="text-sm text-muted-foreground">{label}</p><p className="mt-1 font-mono text-2xl font-semibold">{value}</p></div>)}
-        </GlassCard>
-
-        <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] lg:items-start">
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] lg:items-start">
           <section className={`${panelClass} min-w-0`}>
             <div className="flex gap-2 overflow-x-auto pb-2" role="tablist" aria-label="个人数据分类">{dataTabs.map(([value, label, count], index) => <Button key={value} id={`account-tab-${value}`} role="tab" tabIndex={dataTab === value ? 0 : -1} onKeyDown={(event) => moveDataTab(event, index)} aria-selected={dataTab === value} aria-controls={`account-panel-${value}`} size="sm" variant={dataTab === value ? "default" : "ghost"} className="shrink-0 rounded-full" onClick={() => setDataTab(value)}>{label}<span className="font-mono text-xs opacity-70">{count}</span></Button>)}</div>
             <div id={`account-panel-${dataTab}`} role="tabpanel" tabIndex={0} aria-labelledby={`account-tab-${dataTab}`} key={dataTab} className="app-enter mt-6">
-              <div className="flex items-end justify-between gap-4"><div><h2 className="text-2xl font-semibold">{dataInfo[dataTab][0]}</h2><p className="mt-1 text-sm text-muted-foreground">{dataInfo[dataTab][1]}</p></div><div className="flex shrink-0 gap-1">{dataCompareHref && <Button asChild size="sm" variant="outline"><a href={dataCompareHref}>比较商品 {dataCompareIds.length}</a></Button>}{dataTab === "recent" && recentViews.length > 0 && <Button size="sm" variant="ghost" onClick={() => { clearRecentViews(); setRecentViews([]) }}>清空</Button>}</div></div>
+              <div className="flex flex-wrap items-end justify-between gap-4"><div><h2 className="text-2xl font-semibold">{dataInfo[dataTab][0]}</h2><p className="mt-1 text-sm text-muted-foreground">{dataInfo[dataTab][1]}</p></div><div className="flex shrink-0 gap-1">{dataCompareHref && <Button asChild size="sm" variant="outline"><a href={dataCompareHref}>比较商品 {dataCompareIds.length}</a></Button>}{dataTab === "recent" && recentViews.length > 0 && <Button size="sm" variant="ghost" onClick={() => { clearRecentViews(); setRecentViews([]) }}>清空</Button>}</div></div>
 
               {dataTab === "logs" && <div className={listClass}>{logs.length ? logs.map((log) => <div key={log.id} className={rowClass}><div className="min-w-0"><p className="truncate font-medium">{log.products?.name || productNames.get(String(log.product_id)) || log.product_id}</p><p className="mt-1 truncate text-xs text-muted-foreground">{log.stores?.name || storeNames.get(String(log.store_id)) || "未指定门店"}，{formatDate(log.purchased_at || log.created_at)}{log.note ? `，${log.note}` : ""}</p></div><span className="shrink-0 font-mono font-semibold">{formatPrice(log.price_yen)}</span></div>) : <div className="py-10 text-center"><p className="text-sm text-muted-foreground">还没有价格记录。</p><Button asChild variant="outline" className="mt-4"><a href={"#quick-log"}>记录第一笔价格</a></Button></div>}</div>}
               {dataTab === "recent" && <div className={listClass}>{recentViews.length ? recentViews.map((item) => <div key={item.id} className={rowClass}><div className="min-w-0"><p className="truncate font-medium">{item.name}</p><p className="mt-1 truncate text-xs text-muted-foreground">{item.brand || "品牌未登记"}，{item.pack || "规格未登记"}，{formatDate(item.viewed_at)}</p></div><Button asChild size="sm" variant="ghost"><a href={appPath(`/product/?id=${encodeURIComponent(item.id)}`)}>打开</a></Button></div>) : <div className="py-10 text-center"><p className="text-sm text-muted-foreground">暂无浏览记录。</p><Button asChild variant="outline" className="mt-4"><a href={appPath("/")}>去找商品</a></Button></div>}</div>}
@@ -333,7 +329,7 @@ export default function MeApp() {
           </section>
           <div className="min-w-0 space-y-5 lg:sticky lg:top-24">
             <section id="quick-log" className={`app-enter ${panelClass} scroll-mt-24`}>
-              <div><h2 className="text-xl font-semibold">快速记录价格</h2><p className="mt-1 text-sm text-muted-foreground">选择商品并输入价格即可。</p></div>
+              <div><h2 className="text-xl font-semibold">快速记录价格</h2><p className="mt-1 text-sm text-muted-foreground">默认仅自己可见。</p></div>
               <form onSubmit={saveLog} className="mt-6 space-y-4">
                 <label><span className="mb-2 block text-sm font-medium">搜索商品</span><Input type="search" value={productSearch} onChange={(event) => setProductSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && filteredProducts[0]) { event.preventDefault(); setLogForm((value) => ({ ...value, product_id: String(filteredProducts[0].id) })) } }} placeholder="商品名、品牌或 JAN 码" /></label>
                 {productSearch && <p className={`text-xs ${productSearchError ? "text-destructive" : "text-muted-foreground"}`} role={productSearchError ? "alert" : "status"}>{productSearchBusy ? "正在搜索完整目录…" : productSearchError || `匹配 ${filteredProducts.length} 件商品`}</p>}
@@ -356,6 +352,7 @@ export default function MeApp() {
             </details>
           </div>
         </div>
+        <div className="mt-8 flex flex-wrap gap-2 border-t pt-4"><GlassButton size="lg" pull={false} onClick={exportAccountData} disabled={exporting}><Download /> 导出数据</GlassButton><GlassButton size="lg" pull={false} onClick={logout}><LogOut /> 退出登录</GlassButton></div>
       </section>
     </AppShell>
   )

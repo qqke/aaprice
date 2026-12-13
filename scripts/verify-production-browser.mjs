@@ -31,11 +31,21 @@ try {
 
   await page.getByRole("button", { name: "登录", exact: true }).waitFor({ timeout: 20_000 })
 
+  // A guest must be able to select a product without following its stretched detail link.
+  await product.getByRole("button", { name: /^加入比价 / }).click()
+  await page.locator("#view-compare").click()
+  const list = page.getByRole("dialog", { name: "比价清单" })
+  await list.getByRole("heading", { level: 3 }).first().waitFor()
+  await list.getByRole("button", { name: "关闭", exact: true }).click()
+  await product.getByRole("button", { name: /^移出比价 / }).click()
+  await page.locator("#view-compare").waitFor({ state: "detached" })
+
   if (productHref) {
     await page.goto(new URL(productHref, siteUrl).href, { waitUntil: "domcontentloaded" })
     await page.getByText("匿名价格预览", { exact: true }).waitFor({ timeout: 20_000 })
     await page.locator("#store-prices h3").first().waitFor({ state: "visible", timeout: 20_000 })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile layout must fit")
+    await page.getByRole("button", { name: "加入比价", exact: true }).waitFor()
     const body = await page.locator("body").innerText()
     const priceIndex = body.indexOf("匿名价格预览")
     const commercialIndex = body.indexOf("合作链接")

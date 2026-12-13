@@ -444,11 +444,19 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
         <DialogHeader className="scanner-header">
           <DialogClose asChild><GlassAction type="button" className="scanner-close" aria-label="关闭扫码"><X /></GlassAction></DialogClose>
           <DialogTitle className="text-lg font-medium">{draft ? "补录商品" : missingCode ? "查询结果" : manualOpen ? "手动输入" : "扫一扫"}</DialogTitle>
-          <span className="w-11" aria-hidden="true" />
+          {isAdmin && !draft && !missingCode && !manualOpen && !lookingUp && !submitting && !readingImage && !pendingProduct
+            ? <a href={appPath("/admin/#shelf")} className="inline-flex min-h-11 items-center whitespace-nowrap text-sm font-semibold text-primary">连续录价</a>
+            : <span className="w-11" aria-hidden="true" />}
           <DialogDescription className="sr-only">扫描商品条形码，或从相册选择图片识别商品。管理员还可扫描价签入库。</DialogDescription>
         </DialogHeader>
-        <label className="scanner-preference"><input type="checkbox" checked={priceFirst} onChange={(event) => { setPriceFirst(event.target.checked); saveScanPriceFirst(event.target.checked) }} /><span>扫码后优先输入价格</span></label>
-        {!manualOpen && !missingCode && !draft && isAdmin && <label className="scanner-mode">扫描方式<select aria-label="扫描方式" value={scanMode} disabled={scanning || cameraStarting || lookingUp || submitting || readingImage} onChange={(event) => { setScanMode(event.target.value); pendingProductRef.current = null; setPendingProduct(null); setRecognizedPrice("") }}><option value="barcode">条形码直接扫码</option><option value="shelf">价签扫描入库</option></select></label>}
+        {session && !enableOcr && !draft && !missingCode && <label className="scanner-preference"><input type="checkbox" checked={priceFirst} onChange={(event) => { setPriceFirst(event.target.checked); saveScanPriceFirst(event.target.checked) }} /><span>扫码后优先输入价格</span></label>}
+        {!manualOpen && !missingCode && !draft && isAdmin && <label className="scanner-mode">扫描方式<select aria-label="扫描方式" value={scanMode} disabled={cameraStarting || lookingUp || submitting || readingImage || Boolean(pendingProduct)} onChange={(event) => {
+          if (scanning) stopCamera()
+          setScanMode(event.target.value)
+          setRecognizedPrice("")
+          setStatus(event.target.value === "shelf" ? "选好门店后，点击启动相机。" : "")
+          if (scanning && event.target.value === "barcode") requestAnimationFrame(() => { if (openRef.current) void startCameraRef.current?.() })
+        }}><option value="barcode">条形码直接扫码</option><option value="shelf">价签扫描入库</option></select></label>}
         {!manualOpen && !missingCode && !draft && enableOcr && session && <div className="scanner-details space-y-3">
           <label className="block text-sm font-medium">入库方式<select aria-label="入库方式" className="mt-2 w-full rounded-lg border bg-background p-2" value={saveMode} disabled={scanning || lookingUp || submitting} onChange={(event) => setSaveMode(event.target.value)}><option value="manual">手动确认后保存</option><option value="auto">自动入库（明确含税价时）</option></select></label>
           <Input aria-label="搜索扫描入库门店" placeholder="搜索当前门店" value={storeQuery} disabled={scanning || lookingUp || submitting} onChange={(event) => setStoreQuery(event.target.value)} />
