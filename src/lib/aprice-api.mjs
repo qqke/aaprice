@@ -168,21 +168,6 @@ const escapeIlike = (value) => String(value || "")
   .replace(/_/g, "\\_")
   .replace(/'/g, "''")
 
-export function parseCommercialOfferRows(value) {
-  const lines = String(value || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-  const items = lines.map((line) => {
-    const [product_id = "", destination_url = ""] = line.split(/\s+/, 2)
-    try {
-      if (!product_id || new URL(destination_url).protocol !== "https:") throw new Error()
-    } catch { throw new Error("每行填写商品 ID 和 HTTPS 链接，最多 100 行。") }
-    return { product_id, destination_url }
-  })
-  if (!items.length || items.length > 100 || new Set(items.map((item) => item.product_id)).size !== items.length) {
-    throw new Error("每行填写不重复的商品 ID 和 HTTPS 链接，最多 100 行。")
-  }
-  return items
-}
-
 export async function searchProducts(term = "", limit = 30, { offset = 0, curated = false, signal } = {}) {
   const boundedLimit = Math.max(1, Math.min(Math.trunc(Number(limit)) || 30, 500))
   const boundedOffset = Number.isSafeInteger(Number(offset)) ? Math.max(0, Number(offset)) : 0
@@ -670,18 +655,11 @@ export const adminDeletePrice = (targetId) => userRpc("admin_delete_price", { ta
 export const adminAdjustCredits = (payload) => userRpc("admin_adjust_credits", { payload })
 export const adminUpdateAppSetting = (payload) => userRpc("admin_update_app_setting", { payload })
 export const adminUpsertCommercialOffer = (payload) => userRpc("admin_upsert_commercial_offer", { payload })
-export const adminBulkUpsertCommercialOffers = (payload) => userRpc("admin_bulk_upsert_commercial_offers", { payload })
-export const adminUpsertAffiliateReport = (payload) => userRpc("admin_upsert_affiliate_report", { payload })
 
 export const adminFetchTelemetrySummary = async (payload = {}) => report(await userRpc("admin_fetch_telemetry_summary", { payload }))
-export const adminFetchTelemetryRecent = async (payload = {}) => rows(firstRow(await userRpc("admin_fetch_telemetry_recent", { payload }))?.items)
 export const adminFetchCommercialOffers = async (payload = {}) => rows(await userRpc("admin_fetch_commercial_offers", { payload }))
 export const adminFetchPriceHealth = (payload = {}) => optionalRpc("admin_fetch_price_health", { payload }, report)
 export const adminFetchPriceAlertSummary = (payload = {}) => optionalRpc("admin_fetch_price_alert_summary", { payload }, report)
-export const adminFetchMembershipReadiness = (payload = {}) => optionalRpc("admin_fetch_membership_readiness", { payload }, report)
-export const adminFetchCommercialCandidates = (payload = {}) => optionalRpc("admin_fetch_commercial_candidates", { payload }, rows)
-export const adminFetchCommercialValidation = (payload = {}) => optionalRpc("admin_fetch_commercial_validation", { payload }, report)
-export const adminFetchAffiliateReports = (payload = {}) => optionalRpc("admin_fetch_affiliate_reports", { payload }, report)
 
 const RECENT_VIEWS_KEY = "aprice:recent-views"
 

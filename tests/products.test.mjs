@@ -26,7 +26,7 @@ test("catalog groups separate tax/brand labels and preserve every product and so
   assert.deepEqual(items, before)
 })
 import { filterProducts, getBasketSummary, getBestSingleStoreBasket, getCatalogPrice, getClosestOffer, getCompareSelectionFromSearch, getImageSrcSet, getMapUrl, getPriceFreshness, isOnlineStore, products, sanitizeCompareSelection, sanitizePriceSnapshots } from "../src/lib/products.mjs"
-import { friendlyApiError, isMissingRelationError, mapProductRow, offersFromPriceRows, parseCommercialOfferRows, parseJancodeProductDraft, parseRakutenProductDraft } from "../src/lib/aprice-api.mjs"
+import { friendlyApiError, isMissingRelationError, mapProductRow, offersFromPriceRows, parseJancodeProductDraft, parseRakutenProductDraft } from "../src/lib/aprice-api.mjs"
 
 test("anonymous price previews can be sorted and filtered without entering verified basket totals", () => {
   const sample = (id, price) => ({ ...products[0], id, offers: [], pricePreview: { minPrice: price } })
@@ -148,15 +148,6 @@ test("missing JAN enrichment never substitutes an unrelated Rakuten search resul
   assert.equal(parseRakutenProductDraft(`[検索結果](https://item.rakuten.co.jp/shop/item/?keyword=${barcode})`, barcode), null)
   assert.equal(parseRakutenProductDraft(`${unrelated}\n[対象商品](https://item.rakuten.co.jp/shop/${barcode}/)`, barcode).name, "対象商品")
   assert.equal(parseRakutenProductDraft(`[対象 SKU](https://item.rakuten.co.jp/shop/parent/?x=1&amp;variantId=${barcode})`, barcode).barcode, barcode)
-})
-
-test("parses bulk commercial links without accepting duplicates or unsafe URLs", () => {
-  assert.deepEqual(parseCommercialOfferRows("p1\thttps://example.com/1\np2 https://example.com/2"), [
-    { product_id: "p1", destination_url: "https://example.com/1" },
-    { product_id: "p2", destination_url: "https://example.com/2" },
-  ])
-  assert.throws(() => parseCommercialOfferRows("p1 http://example.com"), /HTTPS/)
-  assert.throws(() => parseCommercialOfferRows("p1 https://example.com/1\np1 https://example.com/2"), /不重复/)
 })
 
 test("translates price task empty and daily limit states", () => {

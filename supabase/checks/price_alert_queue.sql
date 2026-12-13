@@ -5,7 +5,6 @@ create function public.__price_alert_privilege_probe() returns integer language 
 do $$
 declare
   target_user uuid;
-  admin_user uuid;
   unconfirmed_user uuid := gen_random_uuid();
   unconfirmed_delivery uuid;
   target_products text[];
@@ -21,7 +20,6 @@ begin
     raise exception 'New migration functions must require explicit client grants';
   end if;
   select id into target_user from auth.users where email_confirmed_at is not null limit 1;
-  select id into admin_user from public.profiles where role = 'admin' limit 1;
   select array_agg(id) into target_products from (
     select product.id from public.products product
     where not exists(select 1 from public.price_alerts a where a.user_id = target_user and a.product_id = product.id)
@@ -69,22 +67,8 @@ begin
       raise exception 'Worker RPC access must be service-only: %', signature;
     end if;
   end loop;
-  perform set_config('request.jwt.claim.sub', gen_random_uuid()::text, true);
-  execute 'set local role authenticated';
-  begin
-    perform public.admin_fetch_telemetry_recent('{}');
-    raise exception 'Non-admin unexpectedly read recent telemetry';
-  exception when raise_exception then
-    if sqlerrm <> 'admin privileges required' then raise; end if;
-  end;
-  execute 'reset role';
-  if admin_user is not null then
-    perform set_config('request.jwt.claim.sub', admin_user::text, true);
-    execute 'set local role authenticated';
-    if jsonb_typeof(public.admin_fetch_telemetry_recent('{"limit":1}')->'items') <> 'array' then
-      raise exception 'Administrator recent telemetry contract changed';
-    end if;
-    execute 'reset role';
+  if to_regprocedure('public.admin_fetch_telemetry_recent(jsonb)') is not null then
+    raise exception 'Retired raw event endpoint is still present';
   end if;
   if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace
     where n.nspname='public' and left(p.proname, 6)='admin_' and has_function_privilege('anon',p.oid,'execute')) then

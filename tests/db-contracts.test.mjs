@@ -319,3 +319,11 @@ test("public store search stays read-only, bounded and respects caller RLS", asy
   assert.match(sql, /store\.name asc, store\.id asc/)
   assert.match(sql, /grant execute on function public\.search_public_stores\(jsonb\) to anon, authenticated/)
 })
+
+test("admin pruning blocks nonempty settlements and preserves retail and click data", async () => {
+  const sql = await readFile(new URL("../supabase/migrations/20261213020000_prune_admin_reports.sql", import.meta.url), "utf8")
+  assert.match(sql, /lock table public\.affiliate_report_snapshots in access exclusive mode;[\s\S]*if exists \(select from public\.affiliate_report_snapshots\) then\s*raise exception/)
+  assert.deepEqual([...sql.matchAll(/drop table if exists public\.(\w+) restrict/g)].map(m => m[1]), ["affiliate_report_snapshots"])
+  assert.equal(sql.match(/public\.admin_\w+\(jsonb\)/g)?.length, 7)
+  assert.doesNotMatch(sql, /cascade|delete from|truncate/i)
+})

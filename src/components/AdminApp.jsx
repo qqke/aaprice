@@ -1,5 +1,5 @@
 import { GlassAction } from "@/components/ui/button"
-import { Activity, Boxes, Building2, ClipboardCopy, Coins, PackageCheck, RefreshCw, Save, ScanLine, ShieldAlert, Tags } from "lucide-react"
+import { Activity, Boxes, Building2, Coins, PackageCheck, RefreshCw, Save, ScanLine, ShieldAlert, Tags } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
 import AppShell, { AppLoading } from "@/components/AppShell"
@@ -11,19 +11,13 @@ import { GlassButton } from "@/components/liquid-glass/glass-button"
 import { Input } from "@/components/ui/input"
 import {
   adminAdjustCredits,
-  adminBulkUpsertCommercialOffers,
-  adminFetchAffiliateReports,
   adminDeletePrice,
   adminDeleteProduct,
   adminDeleteStore,
-  adminFetchCommercialCandidates,
-  adminFetchCommercialValidation,
   adminFetchCommercialOffers,
-  adminFetchMembershipReadiness,
   adminFetchPriceAlertSummary,
   adminFetchPriceHealth,
   adminFetchProfiles,
-  adminFetchTelemetryRecent,
   adminFetchTelemetrySummary,
   adminReviewPriceSubmission,
   adminReviewProductSubmission,
@@ -32,7 +26,6 @@ import {
   adminUpsertProduct,
   adminUpsertStore,
   adminUpsertCommercialOffer,
-  adminUpsertAffiliateReport,
   fetchAppSettings,
   fetchCurrentProfile,
   fetchPendingPriceSubmissions,
@@ -40,7 +33,6 @@ import {
   fetchRecentPrices,
   friendlyApiError,
   getSession,
-  parseCommercialOfferRows,
   recordTelemetryEvent,
   searchProducts,
   searchStores,
@@ -53,7 +45,6 @@ const blankProduct = { id: "", barcode: "", name: "", brand: "", pack: "", categ
 const blankStore = { id: "", name: "", chain_name: "", pref: "", city: "", address: "", lat: "", lng: "", hours: "" }
 const blankPrice = { id: "", product_id: "", store_id: "", price_yen: "", is_member_price: false, source: "manual", note: "" }
 const blankCommercialOffer = { id: "", product_id: "", store_id: "", partner: "rakuten", campaign: "", destination_url: "", is_active: false }
-const blankAffiliateReport = { partner: "rakuten", period_start: "", period_end: "", result_status: "pending", clicks: "0", orders: "0", sales_yen: "0", commission_yen: "0", note: "" }
 const settingOptions = [
   ["daily_free_searches", "每日免费商品检索"], ["daily_free_price_references", "每日免费价格查询"],
   ["search_cost_after_free", "超额检索积分"], ["price_reference_cost", "价格查询积分"],
@@ -168,66 +159,6 @@ function PriceAlertHealth({ data = {} }) {
   </section>
 }
 
-function CommercialCoverageSummary({ data = {} }) {
-  const metrics = [["商品覆盖目标", `${data.covered_products ?? 0}/50`], ["启用链接", data.active_offers], ["有效曝光会话", data.eligible_sessions], ["归因点击会话", data.click_sessions], ["出口点击率", data.eligible_sessions > 0 ? `${data.outbound_click_percent ?? 0}%` : "—"]]
-
-  return <section className="border-t pt-6 lg:col-span-2"><p className="text-sm text-muted-foreground">近 {data.days || 30} 天 · 商业验收</p><h2 className="mt-1 text-2xl font-semibold">联盟验证进度</h2><p className="mt-2 text-sm text-muted-foreground">先覆盖 50 件热门商品；出口点击率目标 ≥ 8%。购买按钮至少一半进入当前可见标签页的视口才计曝光；点击需匹配同一会话、入口来源和合作链接，且发生在曝光之后。旧版加载事件不计入，无曝光样本时显示 —。</p><Metrics items={metrics} /></section>
-}
-
-function CommercialCandidates({ items = [], onSelect }) {
-  const [copyState, setCopyState] = useState("idle")
-  const copyCandidates = async () => {
-    const rows = [["product_id", "JAN", "product_name"], ...items.map((item) => [item.product_id, item.barcode || "", item.product_name || ""])]
-    try {
-      await navigator.clipboard.writeText(rows.map((row) => row.join("\t")).join("\n"))
-      setCopyState("copied")
-    } catch {
-      setCopyState("failed")
-    }
-    window.setTimeout(() => setCopyState("idle"), 2000)
-  }
-
-  const copyLabel = copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制候选清单"
-  return <section className="border-t pt-6 lg:col-span-2"><div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm text-muted-foreground">近 90 天行为优先 + 近期有价核心品类补足</p><h2 className="mt-1 text-2xl font-semibold">商业商品候选</h2><p className="mt-2 text-sm text-muted-foreground">先处理真实浏览、查价和收藏商品；0 个价格来源表示需要先补价。</p></div><div className="flex items-center gap-3"><span className="font-mono text-sm text-muted-foreground">{items.length}/50 件</span><Button type="button" size="sm" variant="outline" disabled={!items.length} onClick={copyCandidates}><ClipboardCopy />{copyLabel}</Button></div></div><div className="mt-5 max-h-[34rem] divide-y overflow-auto border-y">{items.length ? items.map((item, index) => <div key={item.product_id} className="flex flex-wrap items-center gap-4 py-4"><span className="w-7 shrink-0 font-mono text-sm text-muted-foreground">{index + 1}</span><div className="min-w-48 flex-1"><p className="truncate font-medium">{item.product_name}</p><p className="mt-1 truncate text-xs text-muted-foreground">{item.brand || "品牌未登记"} · JAN {item.barcode || "未登记"}</p></div><div className="text-right text-xs text-muted-foreground"><p><span className="font-mono font-semibold text-foreground">{item.interest_score ?? 0}</span> 意向分</p><p className="mt-1">浏览 {item.product_views ?? 0} · 查价 {item.price_queries ?? 0} · 收藏 {item.favorite_count ?? 0}</p></div><div className="w-24 text-right"><p className="font-mono font-semibold">{formatPrice(item.minimum_price_yen)}</p><p className="mt-1 text-xs text-muted-foreground">{item.price_source_count ?? 0} 个来源</p></div><Button size="sm" variant="outline" onClick={() => onSelect(item)}>配置链接</Button></div>) : <p className="py-10 text-center text-sm text-muted-foreground">暂无符合条件的候选商品。</p>}</div></section>
-}
-
-function CommercialBulkImport({ onImport }) {
-  const [partner, setPartner] = useState("rakuten")
-  const [campaign, setCampaign] = useState("")
-  const [rows, setRows] = useState("")
-  const [isActive, setIsActive] = useState(false)
-  const [error, setError] = useState("")
-
-  const submit = async (event) => {
-    event.preventDefault()
-    let items
-    try { items = parseCommercialOfferRows(rows) } catch (parseError) { setError(parseError.message); return }
-    setError("")
-    if (await onImport({ partner, campaign, is_active: isActive, items })) setRows("")
-  }
-
-  return <details className="border-t pt-6 lg:col-span-2"><summary className="cursor-pointer font-semibold">批量导入商业链接</summary><p className="mt-2 text-sm text-muted-foreground">每行粘贴“商品 ID + 空格或 Tab + HTTPS 联盟链接”；相同商品和合作方会更新。</p><form onSubmit={submit} className="mt-5 grid gap-4 sm:grid-cols-2"><Field label="合作方"><Input value={partner} onChange={(event) => setPartner(event.target.value)} pattern={String.raw`[a-z0-9_\-]{2,40}`} required /></Field><Field label="Campaign"><Input value={campaign} onChange={(event) => setCampaign(event.target.value)} maxLength={100} /></Field><label className="sm:col-span-2"><span className="mb-2 block text-sm font-medium">商品 ID 与链接</span><textarea value={rows} onChange={(event) => setRows(event.target.value)} className="min-h-40 w-full rounded-lg border bg-background px-3 py-2 font-mono text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50" placeholder={"4987240210535\thttps://affiliate.example/item\n4560309833212\thttps://affiliate.example/item-2"} required /></label><label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={isActive} onChange={(event) => setIsActive(event.target.checked)} /> 导入后立即启用</label><div className="flex items-center justify-end"><Button type="submit"><Save />批量保存</Button></div>{error && <p className="text-sm text-destructive sm:col-span-2" role="alert">{error}</p>}</form></details>
-}
-
-function MembershipReadiness({ data = {} }) {
-  const enabled = Number.isFinite(data.active_users)
-  const metrics = [
-    ["7 日回访率", data.seven_day_return_percent, "15%"],
-    ["重复查价用户", data.repeat_price_query_users, "10 人"],
-    ["重复查价占比", data.repeat_price_query_percent, "20%"],
-  ]
-
-  return <section className="border-t pt-6 lg:col-span-2"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm text-muted-foreground">近 {data.days || 30} 天</p><p className="mt-2 text-sm text-muted-foreground">重复查价指登录用户在至少两个不同日期成功查询价格。</p></div>{enabled && <Badge variant={data.membership_ready ? "default" : "outline"}>{data.membership_ready ? "可以进入方案设计" : "继续验证留存"}</Badge>}</div>{enabled ? <div className="mt-5 grid gap-x-6 gap-y-5 sm:grid-cols-3">{metrics.map(([label, value, target]) => <div key={label} className="border-t pt-3"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-mono text-2xl font-semibold">{value ?? 0}{label.includes("率") || label.includes("占比") ? "%" : ""}</p><p className="mt-1 text-xs text-muted-foreground">门槛 {target}</p></div>)}</div> : <div className="mt-5 border-y py-8"><p className="font-medium">会员决策指标尚未启用</p><p className="mt-1 text-sm text-muted-foreground">执行准备好的数据库迁移后再判断，不提前建设支付系统。</p></div>}</section>
-}
-
-function AffiliateReportWorkspace({ data = {}, form, setForm, onSave }) {
-  const items = Array.isArray(data.items) ? data.items : []
-  const statusLabel = { pending: "未确定", confirmed: "已确定", discarded: "已作废" }
-  const metrics = [["确定订单", data.confirmed_orders], ["确定销售额", formatPrice(data.confirmed_sales_yen || 0)], ["确定佣金", formatPrice(data.confirmed_commission_yen || 0)], ["待确定佣金", formatPrice(data.pending_commission_yen || 0)]]
-
-  return <section className="border-t pt-6 lg:col-span-2"><p className="text-sm text-muted-foreground">楽天官方成果报表</p><p className="mt-2 text-sm text-muted-foreground">按报表周期录入汇总值；相同合作方、周期和状态会直接更新。</p><Metrics items={metrics} columns={4} /><div className="mt-8 grid gap-10 lg:grid-cols-[0.8fr_1.2fr]"><form onSubmit={onSave} className="space-y-4"><div className="grid gap-4 sm:grid-cols-2"><FormInput label="开始日期" field="period_start" form={form} setForm={setForm} type="date" required /><FormInput label="结束日期" field="period_end" form={form} setForm={setForm} type="date" required /></div><div className="grid gap-4 sm:grid-cols-2"><FormInput label="合作方" field="partner" form={form} setForm={setForm} pattern={String.raw`[a-z0-9_\-]{2,40}`} required /><Field label="成果状态"><select value={form.result_status} onChange={(event) => setForm({ ...form, result_status: event.target.value })} className="h-11 w-full rounded-lg border bg-background px-3 text-sm"><option value="pending">未确定</option><option value="confirmed">已确定</option><option value="discarded">已作废</option></select></Field></div><div className="grid grid-cols-2 gap-4">{[["点击", "clicks"], ["订单", "orders"], ["销售额（日元）", "sales_yen"], ["佣金（日元）", "commission_yen"]].map(([label, key]) => <Field key={key} label={label}><Input type="number" min="0" step="1" value={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.value })} required /></Field>)}</div><FormInput label="备注" field="note" form={form} setForm={setForm} maxLength={500} /><Button type="submit"><Save /> 保存周期汇总</Button></form><div className="divide-y border-y">{items.length ? items.map((item) => <GlassAction type="button" key={item.id} onClick={() => setForm({ partner: item.partner, period_start: item.period_start, period_end: item.period_end, result_status: item.result_status, clicks: String(item.clicks), orders: String(item.orders), sales_yen: String(item.sales_yen), commission_yen: String(item.commission_yen), note: item.note || "" })} className="flex min-h-16 w-full items-center justify-between gap-4 py-3 text-left transition-colors hover:text-primary"><span className="min-w-0"><span className="block font-medium">{item.period_start} ～ {item.period_end}</span><span className="mt-1 block truncate text-xs text-muted-foreground">{item.partner} · {statusLabel[item.result_status] || item.result_status} · {item.orders} 单</span></span><span className="shrink-0 text-right"><span className="block font-mono font-semibold">{formatPrice(item.commission_yen)}</span><span className="mt-1 block text-xs text-muted-foreground">佣金</span></span></GlassAction>) : <p className="py-10 text-center text-sm text-muted-foreground">尚未录入成果报表。</p>}</div></div></section>
-}
-
 const tabs = [["shelf", "采集", ScanLine], ["review", "复核", PackageCheck], ["products", "商品", Boxes], ["stores", "门店", Building2], ["prices", "价格", Tags], ["business", "业务", Activity]]
 
 function tabFromAddress() {
@@ -282,22 +213,16 @@ export default function AdminApp() {
   const [profiles, setProfiles] = useState([])
   const [settings, setSettings] = useState({})
   const [telemetry, setTelemetry] = useState({})
-  const [telemetryRecent, setTelemetryRecent] = useState([])
   const [telemetryDays, setTelemetryDays] = useState(7)
   const telemetryVersion = useRef(0)
   const [telemetryLoading, setTelemetryLoading] = useState(false)
   const [priceHealth, setPriceHealth] = useState({})
   const [priceAlertHealth, setPriceAlertHealth] = useState({})
-  const [membershipReadiness, setMembershipReadiness] = useState({})
-  const [affiliateReports, setAffiliateReports] = useState({})
   const [commercialOffers, setCommercialOffers] = useState([])
-  const [commercialCandidates, setCommercialCandidates] = useState([])
-  const [commercialValidation, setCommercialValidation] = useState({})
   const [productForm, setProductForm] = useState(blankProduct)
   const [storeForm, setStoreForm] = useState(blankStore)
   const [priceForm, setPriceForm] = useState(blankPrice)
   const [commercialForm, setCommercialForm] = useState(blankCommercialOffer)
-  const [affiliateReportForm, setAffiliateReportForm] = useState(blankAffiliateReport)
   const [creditForm, setCreditForm] = useState({ user_id: "", amount: "", note: "" })
   const [settingForm, setSettingForm] = useState({ setting_key: "daily_free_price_references", setting_value: "" })
   const [loading, setLoading] = useState(true)
@@ -388,14 +313,9 @@ export default function AdminApp() {
       ["使用统计", () => adminFetchTelemetrySummary({ days: telemetryDays }), (value) => {
         if (windowVersion === telemetryVersion.current) setTelemetry(value)
       }],
-      ["最近使用事件", () => adminFetchTelemetryRecent({ limit: 30 }), setTelemetryRecent],
       ["价格覆盖", () => adminFetchPriceHealth({ days: 30, limit: 20 }), setPriceHealth],
       ["商业链接", () => adminFetchCommercialOffers(), setCommercialOffers],
       ["降价提醒", () => adminFetchPriceAlertSummary({ days: 7 }), setPriceAlertHealth],
-      ["会员指标", () => adminFetchMembershipReadiness({ days: 30 }), setMembershipReadiness],
-      ["成交与佣金", () => adminFetchAffiliateReports({ days: 180 }), setAffiliateReports],
-      ["商业候选商品", () => adminFetchCommercialCandidates({ days: 90, limit: 50 }), setCommercialCandidates],
-      ["商业验证", () => adminFetchCommercialValidation({ days: 30 }), setCommercialValidation],
     )
     setDataLoading(true)
     const requested = retry?.scope === scope ? resources.filter(([label]) => retry.labels.includes(label)) : resources
@@ -474,18 +394,7 @@ export default function AdminApp() {
     event.preventDefault()
     if (await act(() => adminUpsertCommercialOffer(commercialForm), "商业链接已保存。")) setCommercialForm(blankCommercialOffer)
   }
-  const importCommercialOffers = (payload) => act(() => adminBulkUpsertCommercialOffers(payload), `已批量保存 ${payload.items.length} 条商业链接。`)
-  const saveAffiliateReport = async (event) => {
-    event.preventDefault()
-    const numeric = Object.fromEntries(["clicks", "orders", "sales_yen", "commission_yen"].map((key) => [key, Number(affiliateReportForm[key])]))
-    if (affiliateReportForm.period_end < affiliateReportForm.period_start || Object.values(numeric).some((value) => !Number.isInteger(value) || value < 0)) { setStatus("请检查报表周期与非负整数金额。"); return }
-    if (await act(() => adminUpsertAffiliateReport({ ...affiliateReportForm, ...numeric }), "联盟成果汇总已保存。")) setAffiliateReportForm(blankAffiliateReport)
-  }
   const toggleCommercialOffer = (offer) => act(() => adminUpsertCommercialOffer({ ...offer, is_active: !offer.is_active }), offer.is_active ? "商业链接已停用。" : "商业链接已启用。")
-  const selectCommercialCandidate = (candidate) => {
-    setProducts((items) => items.some((item) => item.id === candidate.product_id) ? items : [{ id: candidate.product_id, name: candidate.product_name }, ...items])
-    setCommercialForm({ ...blankCommercialOffer, product_id: candidate.product_id })
-  }
   const selectCommercialProduct = (item) => {
     setProducts((items) => items.some((product) => String(product.id) === String(item.id)) ? items : [item, ...items])
     setCommercialForm((form) => ({ ...form, product_id: item.id, product_name: item.name }))
@@ -607,18 +516,19 @@ export default function AdminApp() {
         {tab === "prices" && <div id="admin-panel-prices" role="tabpanel" aria-labelledby="admin-tab-prices" className="mt-4 grid gap-5 lg:grid-cols-[0.75fr_1.25fr]"><Editor kind="prices" title={priceForm.id ? "编辑门店价格" : "录入门店价格"} expanded={expandedEditor === "prices"} toggle={() => expandedEditor === "prices" ? setExpandedEditor("") : showEditor("prices")} onSubmit={savePrice}><div className="mt-6 space-y-4"><EntitySelect label="商品" placeholder="选择商品" value={priceForm.product_id} options={products} selectedName={priceForm.products?.name} onChange={(value) => setPriceForm((form) => ({ ...form, product_id: value }))} required /><EntitySelect label="门店" placeholder="选择门店" value={priceForm.store_id} options={stores} selectedName={priceForm.stores?.name} onChange={(value) => setPriceForm((form) => ({ ...form, store_id: value }))} required /><Field label="价格（日元）"><Input type="number" min="1" step="1" value={priceForm.price_yen} onChange={(e) => setPriceForm({ ...priceForm, price_yen: e.target.value })} required /></Field><FormInput label="备注" field="note" form={priceForm} setForm={setPriceForm} /><label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={priceForm.is_member_price} onChange={(e) => setPriceForm({ ...priceForm, is_member_price: e.target.checked })} /> 会员价</label><Button type="submit"><Save /> 保存价格</Button></div></Editor><section><h2 className="text-2xl font-semibold">最近价格</h2><div className="mt-5 divide-y border-y">{prices.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-2 py-4 sm:gap-4"><div className="min-w-48 flex-1"><p className="truncate font-medium">{item.products?.name || item.product_id}</p><p className="mt-1 truncate text-xs text-muted-foreground">{item.stores?.name || item.store_id} · {dateText(item.collected_at)}</p></div><span className="font-mono font-semibold">{formatPrice(item.price_yen)}</span><Button size="sm" variant="ghost" onClick={() => { setPriceForm({ ...blankPrice, ...item, price_yen: String(item.price_yen) }); showEditor("prices") }} aria-label="编辑价格">编辑</Button><Button size="sm" variant="ghost" className="text-destructive" onClick={() => remove("price", item.id)} aria-label="删除价格">删除</Button></div>)}</div></section></div>}
 
         {tab === "business" && <div id="admin-panel-business" role="tabpanel" aria-labelledby="admin-tab-business" className="mt-5 grid gap-6 lg:grid-cols-2">
+          <BusinessDetails title="价格覆盖健康度"><PriceHealthSummary data={priceHealth} onOpenProduct={openProduct} /></BusinessDetails>
+          <BusinessDetails title="降价提醒发送健康度"><PriceAlertHealth data={priceAlertHealth} /></BusinessDetails>
+          <BusinessDetails title="积分与业务参数">
           <section className="rounded-2xl border bg-card p-5 sm:p-6"><div className="flex items-start justify-between"><div><h2 className="text-xl font-semibold">调整用户积分</h2></div><Coins className="size-5 text-primary" /></div><form onSubmit={adjustCredits} className="mt-6 space-y-4"><Field label="用户"><select value={creditForm.user_id} onChange={(e) => setCreditForm({ ...creditForm, user_id: e.target.value })} className="h-11 w-full rounded-lg border bg-background px-3 text-sm" required><option value="">选择用户</option>{profiles.map((item) => <option key={item.id} value={item.id}>{item.email || item.id}</option>)}</select></Field><Field label="增减积分"><Input type="number" step="1" value={creditForm.amount} onChange={(e) => setCreditForm({ ...creditForm, amount: e.target.value })} placeholder="例如 10 或 -10" required /></Field><FormInput label="调整原因" field="note" form={creditForm} setForm={setCreditForm} placeholder="必填，写入积分流水" required /><Button type="submit">调整积分</Button></form></section>
           <section className="rounded-2xl border bg-card p-5 sm:p-6"><div className="flex items-start justify-between"><div><h2 className="text-xl font-semibold">业务参数</h2></div><ShieldAlert className="size-5 text-primary" /></div><form onSubmit={saveSetting} className="mt-6 space-y-4"><Field label="参数"><select value={settingForm.setting_key} onChange={(e) => setSettingForm({ ...settingForm, setting_key: e.target.value })} className="h-11 w-full rounded-lg border bg-background px-3 text-sm">{settingOptions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field><Field label="新值"><Input type="number" min="0" step="1" value={settingForm.setting_value} onChange={(e) => setSettingForm({ ...settingForm, setting_value: e.target.value })} required /></Field><Button type="submit">更新参数</Button></form><pre className="mt-6 max-h-56 overflow-auto rounded-xl bg-muted p-4 text-xs">{JSON.stringify(settings, null, 2)}</pre></section>
-          <CommercialCoverageSummary data={commercialValidation} />
-          <CommercialCandidates items={commercialCandidates} onSelect={selectCommercialCandidate} />
-          <CommercialBulkImport onImport={importCommercialOffers} />
+          </BusinessDetails>
+          <BusinessDetails title="合作链接">
           <CommercialProductSearch onSelect={selectCommercialProduct} />
-          <section className="border-t pt-6 lg:col-span-2"><div><p className="text-sm text-muted-foreground">楽天联盟 MVP</p><h2 className="mt-1 text-2xl font-semibold">商业链接</h2><p className="mt-2 text-sm text-muted-foreground">仅启用已核对商品与目标地址的链接；点击数来自服务端归因记录。</p></div><div className="mt-7 grid gap-10 lg:grid-cols-[0.8fr_1.2fr]"><form onSubmit={saveCommercialOffer} className="space-y-4 lg:sticky lg:top-24 lg:self-start"><EntitySelect label="商品" placeholder="选择商品" value={commercialForm.product_id} options={products} selectedName={commercialForm.product_name || commercialForm.product_id} onChange={(value) => setCommercialForm((form) => ({ ...form, product_id: value }))} required /><EntitySelect label="门店（可选）" placeholder="不限门店" value={commercialForm.store_id} options={stores} selectedName={commercialForm.store_name} onChange={(value) => setCommercialForm((form) => ({ ...form, store_id: value }))} /><div className="grid gap-4 sm:grid-cols-2"><FormInput label="合作方" field="partner" form={commercialForm} setForm={setCommercialForm} pattern={String.raw`[a-z0-9_\-]{2,40}`} required /><FormInput label="Campaign" field="campaign" form={commercialForm} setForm={setCommercialForm} maxLength={100} /></div><FormInput label="HTTPS 跳转地址" field="destination_url" form={commercialForm} setForm={setCommercialForm} type="url" pattern="https://.*" required /><label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={commercialForm.is_active} onChange={(e) => setCommercialForm({ ...commercialForm, is_active: e.target.checked })} /> 保存后立即启用</label><div className="flex gap-2"><Button type="submit"><Save />{commercialForm.id ? "保存修改" : "新增链接"}</Button>{commercialForm.id && <Button type="button" variant="outline" onClick={() => setCommercialForm(blankCommercialOffer)}>取消编辑</Button>}</div></form><div className="divide-y border-y">{commercialOffers.length ? commercialOffers.map((offer) => <div key={offer.id} className="py-4"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{offer.product_name || offer.product_id}</p><Badge variant={offer.is_active ? "default" : "outline"}>{offer.is_active ? "已启用" : "已停用"}</Badge></div><p className="mt-1 truncate text-xs text-muted-foreground">{offer.partner} · {offer.campaign || "无 campaign"} · {offer.store_name || "不限门店"}</p><p className="mt-1 font-mono text-xs text-muted-foreground">点击 {offer.click_count ?? 0}</p></div><div className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => setCommercialForm({ ...blankCommercialOffer, ...offer })}>编辑</Button><Button size="sm" variant="outline" onClick={() => toggleCommercialOffer(offer)}>{offer.is_active ? "停用" : "启用"}</Button></div></div></div>) : <p className="py-10 text-center text-sm text-muted-foreground">还没有商业链接。</p>}</div></div></section>
-          <BusinessDetails title="价格覆盖健康度"><PriceHealthSummary data={priceHealth} onOpenProduct={openProduct} /></BusinessDetails>
-          <BusinessDetails title="成交与佣金"><AffiliateReportWorkspace data={affiliateReports} form={affiliateReportForm} setForm={setAffiliateReportForm} onSave={saveAffiliateReport} /></BusinessDetails>
-          <BusinessDetails title="降价提醒发送健康度"><PriceAlertHealth data={priceAlertHealth} /></BusinessDetails>
-          <BusinessDetails title="会员功能决策门槛"><MembershipReadiness data={membershipReadiness} /></BusinessDetails>
-          <section className="border-t pt-6 lg:col-span-2"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm text-muted-foreground">近 {telemetry.days || telemetryDays} 天</p><h2 className="mt-1 text-2xl font-semibold">商业与供给漏斗</h2><p className="mt-2 text-sm text-muted-foreground">会话转化按匿名会话去重，任务与积分按窗口内业务流水统计。</p></div><div className="flex gap-1" aria-label="商业漏斗统计窗口">{[7, 30, 90].map((days) => <Button key={days} size="sm" variant={telemetryDays === days ? "default" : "ghost"} aria-pressed={telemetryDays === days} disabled={telemetryLoading} onClick={() => changeTelemetryWindow(days)}>{days} 天</Button>)}</div></div><TelemetrySummary data={telemetry} /><div className="mt-10"><h3 className="font-semibold">最近事件</h3><div className="mt-3 divide-y border-y">{telemetryRecent.length ? telemetryRecent.slice(0, 12).map((item, index) => <div key={item.id || `${item.event_name}-${index}`} className="flex flex-wrap items-center justify-between gap-3 py-4"><div className="min-w-0"><p className="font-medium">{item.event_name || "unknown"}</p><p className="mt-1 truncate text-xs text-muted-foreground">{item.email || item.user_id || "anonymous"} · {dateText(item.occurred_at)}</p></div><code className="max-w-full truncate text-xs text-muted-foreground">{JSON.stringify(item.payload || {})}</code></div>) : <p className="py-8 text-center text-sm text-muted-foreground">暂无最近事件。</p>}</div></div></section>
+          <section className="border-t pt-6 lg:col-span-2"><div><p className="text-sm text-muted-foreground">合作推广</p><h2 className="mt-1 text-2xl font-semibold">商业链接</h2><p className="mt-2 text-sm text-muted-foreground">仅启用已核对商品与目标地址的链接；点击数来自服务端归因记录。</p></div><div className="mt-7 grid gap-10 lg:grid-cols-[0.8fr_1.2fr]"><form onSubmit={saveCommercialOffer} className="space-y-4 lg:sticky lg:top-24 lg:self-start"><EntitySelect label="商品" placeholder="选择商品" value={commercialForm.product_id} options={products} selectedName={commercialForm.product_name || commercialForm.product_id} onChange={(value) => setCommercialForm((form) => ({ ...form, product_id: value }))} required /><EntitySelect label="门店（可选）" placeholder="不限门店" value={commercialForm.store_id} options={stores} selectedName={commercialForm.store_name} onChange={(value) => setCommercialForm((form) => ({ ...form, store_id: value }))} /><div className="grid gap-4 sm:grid-cols-2"><FormInput label="合作方" field="partner" form={commercialForm} setForm={setCommercialForm} pattern={String.raw`[a-z0-9_\-]{2,40}`} required /><FormInput label="Campaign" field="campaign" form={commercialForm} setForm={setCommercialForm} maxLength={100} /></div><FormInput label="HTTPS 跳转地址" field="destination_url" form={commercialForm} setForm={setCommercialForm} type="url" pattern="https://.*" required /><label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={commercialForm.is_active} onChange={(e) => setCommercialForm({ ...commercialForm, is_active: e.target.checked })} /> 保存后立即启用</label><div className="flex gap-2"><Button type="submit"><Save />{commercialForm.id ? "保存修改" : "新增链接"}</Button>{commercialForm.id && <Button type="button" variant="outline" onClick={() => setCommercialForm(blankCommercialOffer)}>取消编辑</Button>}</div></form><div className="divide-y border-y">{commercialOffers.length ? commercialOffers.map((offer) => <div key={offer.id} className="py-4"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{offer.product_name || offer.product_id}</p><Badge variant={offer.is_active ? "default" : "outline"}>{offer.is_active ? "已启用" : "已停用"}</Badge></div><p className="mt-1 truncate text-xs text-muted-foreground">{offer.partner} · {offer.campaign || "无 campaign"} · {offer.store_name || "不限门店"}</p><p className="mt-1 font-mono text-xs text-muted-foreground">点击 {offer.click_count ?? 0}</p></div><div className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => setCommercialForm({ ...blankCommercialOffer, ...offer })}>编辑</Button><Button size="sm" variant="outline" onClick={() => toggleCommercialOffer(offer)}>{offer.is_active ? "停用" : "启用"}</Button></div></div></div>) : <p className="py-10 text-center text-sm text-muted-foreground">还没有商业链接。</p>}</div></div></section>
+          </BusinessDetails>
+          <BusinessDetails title="使用统计">
+          <section className="border-t pt-6 lg:col-span-2"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm text-muted-foreground">近 {telemetry.days || telemetryDays} 天</p><h2 className="mt-1 text-2xl font-semibold">使用统计</h2><p className="mt-2 text-sm text-muted-foreground">会话转化按匿名会话去重，任务与积分按窗口内业务流水统计。</p></div><div className="flex gap-1" aria-label="统计周期">{[7, 30, 90].map((days) => <Button key={days} size="sm" variant={telemetryDays === days ? "default" : "ghost"} aria-pressed={telemetryDays === days} disabled={telemetryLoading} onClick={() => changeTelemetryWindow(days)}>{days} 天</Button>)}</div></div><TelemetrySummary data={telemetry} /></section>
+          </BusinessDetails>
         </div>}
         </div>
       </section>
