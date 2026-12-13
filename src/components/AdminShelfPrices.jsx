@@ -335,6 +335,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       burst.current = { row, frames, finish }
     })
     try { sampleLive(code, image, barcode, frameTime) } catch { burst.current?.finish() }
+    const firstFrame = !jobs.count ? frames[0] : undefined
     jobs.count++
     setBusy("scan")
     const prepared = ready.then(async () => {
@@ -345,22 +346,26 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         ? { ...item, preview } : item), false)
     }).catch(() => { if (active.current) setDiskError("价签图片暂存失败，请及时核对。") })
     jobs.tail = jobs.tail.then(async () => {
-      await ready
-      if (!active.current) return
+      if (!active.current) { await ready; return }
       const key = historyKey(row)
       let previous
       try { previous = Number(localStorage.getItem(key)) || undefined } catch {}
       const started = performance.now()
       let preferred = layouts.current.get(row.store.id)
       let attempts = 0
-      const result = await readBurst(frames, async frame => {
+      const readFrame = async frame => {
         // Two reads are required for agreement. Under load only the tie-breaker is optional.
         if (!active.current || (++attempts > 2 && jobs.count >= 3 && performance.now() - started > 1500)) return { price: "" }
         const evidence = {}
         const price = await readPrice(frame.image, false, frame.barcode, evidence, preferred)
         if (evidence.layout) preferred = evidence.layout
         return { price, layout: evidence.layout }
-      }, previous)
+      }
+      // Begin the first read while the camera collects the remaining frames.
+      const firstRead = firstFrame && readFrame(firstFrame).catch(() => ({ price: "" }))
+      await ready
+      const ordered = firstFrame ? [firstFrame, ...frames.filter(frame => frame !== firstFrame)] : frames
+      const result = await readBurst(ordered, frame => frame === firstFrame ? firstRead : readFrame(frame), previous)
       if (!active.current) return
       await prepared
       const { readings, ...decision } = result

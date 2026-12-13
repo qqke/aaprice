@@ -1,5 +1,6 @@
 import { rotateScanImage } from "./barcode-scanner.mjs"
 import { decodeEanFromCanvas } from "./ean-decoder.mjs"
+import { findPhotoBarcodes } from "./shelf-barcodes.mjs"
 import { catalogGtin } from "./gtin.mjs"
 import { logDiagnostic } from "./logger.mjs"
 import { findMatchingGrossAmounts, MAX_SHELF_PRICE_YEN, parseYenToken } from "./tax-price.mjs"
@@ -91,7 +92,7 @@ function decodeCanvas(reader, canvas, record) {
   }
 }
 
-export async function createShelfReader() {
+export async function createShelfReader({ live = false } = {}) {
   let detector
   try {
     const supported = await globalThis.BarcodeDetector?.getSupportedFormats()
@@ -127,11 +128,15 @@ export async function createShelfReader() {
       if (values.some(productCode)) return withBarcodeLocation(values, locations)
     }
     if (!canvas.width || !canvas.height) return withBarcodeLocation(values, locations)
+    // EAN-13 encodes 95 modules. Low-resolution software reads can
+    // accidentally produce another valid checksum from distorted bars.
+    const readableEan = (code, span) => !live || !/^\d{13}$/.test(code) || span >= 190
     // Fast zero-dependency 1D EAN/UPC scan before falling back to ZXing for QR / Code128.
-    for (const item of decodeEanFromCanvas(canvas)) {
+    for (const item of decodeEanFromCanvas(canvas, { requireConsensus: live })) {
+      const b = item.boundingBox
+      if (!readableEan(item.rawValue, b?.width)) continue
       values.push(item.rawValue)
-      if (item.boundingBox) {
-        const b = item.boundingBox
+      if (b) {
         record(item.rawValue, b.x, b.x + b.width, b.y - 10, b.y + 10)
       }
     }
@@ -148,10 +153,16 @@ export async function createShelfReader() {
     }
     if (!readers) return withBarcodeLocation(values, locations)
 
-    values.push(decodeCanvas(readers.qr, canvas), decodeCanvas(readers.linear, canvas, record))
+    const linear = decodeCanvas(readers.linear, canvas, record)
+    values.push(decodeCanvas(readers.qr, canvas))
+    if (readableEan(linear, locations.get(linear)?.width * canvas.width)) values.push(linear)
     if (!values.some(productCode)) {
       const rotated = rotateScanImage(canvas)
-      try { values.push(decodeCanvas(readers.linear, rotated)) }
+      try {
+        const rotatedCode = decodeCanvas(readers.linear, rotated)
+        if (!live || !/^\d{13}$/.test(rotatedCode) ||
+          findPhotoBarcodes(rotated).some(box => readableEan(rotatedCode, box.right - box.left))) values.push(rotatedCode)
+      }
       finally { rotated.width = rotated.height = 0 }
     }
     // Electronic labels often put the JAN at the edge, below the price.
@@ -162,7 +173,8 @@ export async function createShelfReader() {
       const ctx = band.getContext("2d")
       for (const y of [canvas.height - band.height, 0]) {
         ctx.drawImage(canvas, 0, y, band.width, band.height, 0, 0, band.width, band.height)
-        values.push(decodeCanvas(readers.linear, band, (code, x0, x1, y0, y1) => record(code, x0, x1, y + y0, y + y1)))
+        const bandCode = decodeCanvas(readers.linear, band, (code, x0, x1, y0, y1) => record(code, x0, x1, y + y0, y + y1))
+        if (readableEan(bandCode, locations.get(bandCode)?.width * canvas.width)) values.push(bandCode)
       }
       band.width = band.height = 0
     }

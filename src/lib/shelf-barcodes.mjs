@@ -68,3 +68,19 @@ export function findPhotoBarcodes(canvas) {
   }
   return distinct.sort((a, b) => Math.abs(a.top - b.top) < Math.min(a.right - a.left, b.right - b.left) * .4 ? a.left - b.left : a.top - b.top)
 }
+
+// Limit horizontally adjacent labels by the midpoint of their barcode centers.
+export function shelfLabelLimits(boxes, anchor, width) {
+  if (!anchor) return [0, 1]
+  const center = (anchor.left + anchor.right) / 2
+  let left = 0, right = width
+  for (const box of boxes) {
+    if (box === anchor) continue
+    const gap = Math.max(box.top - anchor.bottom, anchor.top - box.bottom)
+    if (gap > Math.min(box.right - box.left, anchor.right - anchor.left) * .3) continue
+    const boundary = (center + (box.left + box.right) / 2) / 2
+    if (box.right <= anchor.left) left = Math.max(left, boundary)
+    if (box.left >= anchor.right) right = Math.min(right, boundary)
+  }
+  return [left / width, right / width]
+}

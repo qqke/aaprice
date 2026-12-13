@@ -107,6 +107,12 @@ test("pure stdlib EAN decoder decodes forward and upside-down EAN-13 quickly wit
   assert.equal(fwd[0]?.rawValue, "4901234567894")
   assert.ok(elapsedMs < 30, `expected < 30ms pure JS decode, got ${elapsedMs.toFixed(2)}ms`)
 
+  assert.equal(decodeEanFromCanvas(forwardCanvas, { requireConsensus: true })[0]?.rawValue, "4901234567894")
+  const row = forwardCanvas.getContext().getImageData().data.slice(40 * 480 * 4, 41 * 480 * 4)
+  const single = { width: 480, height: 1, getContext: () => ({ getImageData: () => ({ data: row }) }) }
+  assert.equal(decodeEanFromCanvas(single)[0]?.rawValue, "4901234567894")
+  assert.deepEqual(decodeEanFromCanvas(single, { requireConsensus: true }), [])
+
   const reversedBits = [...bits].reverse().join("")
   const rev = decodeEanFromCanvas(makeEan13Canvas(reversedBits))
   assert.equal(rev[0]?.rawValue, "4901234567894")

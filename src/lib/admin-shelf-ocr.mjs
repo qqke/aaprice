@@ -1,5 +1,5 @@
-import { findPhotoBarcodes } from "./shelf-barcodes.mjs"
-import { readBlackShelfPrice, readPriceAboveBarcode, readSideBySideShelfPrice, readStackedShelfPrice } from "./shelf-stacked-price.mjs"
+import { findPhotoBarcodes, shelfLabelLimits } from "./shelf-barcodes.mjs"
+import { readAdjacentShelfPrice, readBlackShelfPrice, readPriceAboveBarcode, readSideBySideShelfPrice, readStackedShelfPrice } from "./shelf-stacked-price.mjs"
 import { preferredShelfPrice } from "./admin-shelf-scan.mjs"
 import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
 import { appPath } from "./paths.mjs"
@@ -55,13 +55,24 @@ export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, b
     const box = anchor || (!barcode && boxes.length === 1 ? boxes[0] : null)
     const detected = box && { x: box.left / canvas.width, width: (box.right-box.left)/canvas.width,
       y: (box.top+box.bottom)/(2*canvas.height) }
-    const black = await readBlackShelfPrice(worker, canvas, detected || barcode) ||
-      (detected && barcode ? await readBlackShelfPrice(worker, canvas, barcode) : "")
+    const [left, right] = shelfLabelLimits(boxes, box, canvas.width)
+    const anchorPrice = detected || barcode
+    const black = await readBlackShelfPrice(worker, canvas, anchorPrice, left, right) ||
+      (detected && barcode ? await readBlackShelfPrice(worker, canvas, barcode, left, right) : "")
     if (black) {
       if (evidence) evidence.layout = "black"
       return black
     }
-    if (boxes.length > 1) return ""
+    if (boxes.length > 1) {
+      const above = await readPriceAboveBarcode(worker, canvas, anchorPrice, left, right)
+      if (above) {
+        if (evidence) evidence.layout = "above"
+        return above
+      }
+      const adjacent = await readAdjacentShelfPrice(worker, canvas, anchorPrice, right)
+      if (adjacent && evidence) evidence.layout = "stacked"
+      return adjacent
+    }
     const stacked = await readStackedShelfPrice(worker, canvas, barcode)
     if (stacked.price || stacked.ambiguous) {
       if (stacked.price && evidence) evidence.layout = "stacked"

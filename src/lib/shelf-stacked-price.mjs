@@ -196,6 +196,14 @@ async function readPricePair(worker, upper, lower) {
   const digits = makeAmountLineImage(lower, line)
   const tall = tallDigitSpan(digits)
   const gross = tall || digits
+  try { return await recognizeAmountPair(worker, upper, gross) }
+  finally {
+    digits.width = digits.height = 0
+    if (tall) tall.width = tall.height = 0
+  }
+}
+
+async function recognizeAmountPair(worker, upper, gross, single = false) {
   const pair = document.createElement("canvas")
   try {
     const gap = 10
@@ -211,10 +219,10 @@ async function readPricePair(worker, upper, lower) {
     // Both readings must come from their own crop, even if OCR wraps a line.
     const split = upper.height + 1.5 * gap
     if (lines.length !== 2 || lines[0].bbox.y1 > split || lines[1].bbox.y0 < split) return ""
+    if (single && lines.some(line => numericTokens(line.text).length !== 1)) return ""
     return printedGross(lines[0].text, lines[1].text)
   } finally {
-    digits.width = digits.height = pair.width = pair.height = 0
-    if (tall) tall.width = tall.height = 0
+    pair.width = pair.height = 0
   }
 }
 
@@ -352,6 +360,8 @@ export async function readBlackShelfPrice(worker, source, barcode, left=0, right
     const upper = blackAmount(source,barcode,base,[left,right])
     try {
       if (!upper) continue
+      const paired = await recognizeAmountPair(worker, upper, lower, true)
+      if (paired) return paired
       const net = await worker.recognize(upper,{tessedit_pageseg_mode:"7"})
       if (numericTokens(net.data.text).length !== 1) continue
       const taxed = await worker.recognize(lower,{tessedit_pageseg_mode:"7"})

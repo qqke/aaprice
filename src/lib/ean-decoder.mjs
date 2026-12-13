@@ -184,7 +184,7 @@ function scanRow(luma, rowOffset, width, y) {
  * Pure standard-JS 1D EAN-13 / EAN-8 / UPC-A decoder operating directly on canvas luminance.
  * Returns BarcodeDetector-compatible items: [{ rawValue, format, boundingBox }].
  */
-export function decodeEanFromCanvas(canvas) {
+export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
   const width = canvas?.width | 0
   const height = canvas?.height | 0
   if (width < 67 || height < 1) return []
@@ -214,9 +214,9 @@ export function decodeEanFromCanvas(canvas) {
   }
 
   // Filter out single-scanline noise when multiple lines exist unless height is tiny.
-  const minVotes = height >= 24 ? 2 : 1
+  const minVotes = requireConsensus || height >= 24 ? 2 : 1
   const confirmed = [...hits.values()].filter((item) => (counts.get(item.rawValue) || 0) >= minVotes)
   if (confirmed.length) return confirmed
   // Fallback if only 1 scanline hit across the whole image (e.g. heavily tilted / thin barcode)
-  return hits.size === 1 ? [...hits.values()] : []
+  return !requireConsensus && hits.size === 1 ? [...hits.values()] : []
 }

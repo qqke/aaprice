@@ -56,7 +56,7 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
         await video.play()
         if (stream.getVideoTracks()[0]?.getCapabilities?.().torch) setTorch(false)
         if (stopped) return
-        const read = await createShelfReader()
+        const read = await createShelfReader({ live: true })
         const ctx = canvas.getContext("2d", { willReadFrequently: true })
         async function tick() {
           if (stopped) return
@@ -73,11 +73,12 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
               if (canvas.width !== width) canvas.width = width
               if (canvas.height !== height) canvas.height = height
               ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height)
-              const frameTime = video.getVideoPlaybackQuality?.().totalVideoFrames || video.currentTime
+              const frameTime = video.currentTime
               const { code, message, barcode } = await read(canvas)
               if (stopped) return
               if (pause.current) { timer = setTimeout(tick, 120); return }
               if (!code) {
+                if (lastCode) interval = 95
                 lastCode = ""
                 setMessage(message)
               } else if (lastCode !== code) {
