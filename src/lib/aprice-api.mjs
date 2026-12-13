@@ -278,30 +278,9 @@ export async function searchStores(term = "", limit = 100, offset = 0, { locatio
   } })
 }
 
-export function fetchStoreQuotes(productId) {
+export async function fetchStoreQuotes(productId) {
+  if (!String(productId || "").trim()) throw new TypeError("A product ID is required")
   return rpc("public_store_quotes", { payload: { product_id: productId } })
-}
-
-export async function fetchPricesForProduct(productId, { token, lat, lng, limit = 120 } = {}) {
-  if (!String(productId || "").trim()) throw new TypeError("fetchPricesForProduct requires a non-empty productId")
-  if (!token) throw new Error("请先登录后再查询门店价格")
-  const hasLat = lat !== undefined && lat !== null
-  const hasLng = lng !== undefined && lng !== null
-  if (hasLat !== hasLng || (hasLat && (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lng) || Math.abs(lng) > 180))) {
-    throw new RangeError("fetchPricesForProduct received invalid lat/lng coordinates")
-  }
-  const rows = await request("rpc/fetch_product_prices", {
-    method: "POST",
-    token,
-    body: {
-      payload: {
-        product_id: productId,
-        limit: boundedInt(limit, 120, 500),
-        ...(hasLat ? { lat, lng } : {}),
-      },
-    },
-  })
-  return Array.isArray(rows) ? rows : []
 }
 
 export async function fetchPublicCatalogPricePreviews(productIds = [], { signal } = {}) {
@@ -492,12 +471,6 @@ export async function toggleFavorite(entityType, entityId) {
   return { action: "added" }
 }
 
-export const fetchCreditSummary = async () => report(await userRpc("fetch_credit_summary"))
-export const fetchCreditLedger = (limit, offset) => userPage("credit_ledger", "*", null, { limit, offset }, 30, 100)
-export const recordProductSearch = (value) => userRpc("record_product_search", { payload: { query: String(value || "") } })
-export const claimRandomPriceTask = async () => firstRow(await userRpc("claim_random_price_task")) || null
-export const fetchActivePriceTask = () => optionalRpc("get_active_price_task", {}, result => firstRow(result) || null)
-export const skipPriceTask = (id) => userRpc("skip_price_task", { payload: { id } })
 
 export async function fetchMyProductSubmissions(userId, limit, offset) {
   try {
@@ -576,11 +549,6 @@ export async function fetchRakutenProductDraft(value) {
   return parseRakutenProductDraft(await response.text(), barcode)
 }
 
-export async function fetchAppSettings() {
-  const result = await rpc("fetch_app_settings")
-  return Array.isArray(result) ? result[0] || {} : result || {}
-}
-
 export async function fetchPendingPriceSubmissions(limit = 50) {
   const session = await requireSession()
   return request("user_price_logs", {
@@ -616,11 +584,6 @@ const report = (result) => firstRow(result) || {}
 
 export const fetchRecentPrices = (limit = 50) => userRpc("admin_recent_prices", { payload: { limit: boundedInt(limit, 50) } })
 
-export async function adminFetchProfiles(limit = 100) {
-  const session = await requireSession()
-  return request("profiles", { token: session.access_token, query: { select: "id,email,full_name,role,created_at", order: "created_at.desc", limit: boundedInt(limit, 100) } })
-}
-
 export const adminReviewPriceSubmission = (id, action, note = "") =>
   userRpc("admin_review_price_submission", { payload: { id, action, review_note: note } })
 export const adminReviewProductSubmission = (id, action, note = "") =>
@@ -652,8 +615,6 @@ export async function findAdminPriceSnapshot({ product_id, store_id, is_member_p
 export const adminDeleteProduct = (targetId) => userRpc("admin_delete_product", { target_id: targetId })
 export const adminDeleteStore = (targetId) => userRpc("admin_delete_store", { target_id: targetId })
 export const adminDeletePrice = (targetId) => userRpc("admin_delete_price", { target_id: targetId })
-export const adminAdjustCredits = (payload) => userRpc("admin_adjust_credits", { payload })
-export const adminUpdateAppSetting = (payload) => userRpc("admin_update_app_setting", { payload })
 export const adminUpsertCommercialOffer = (payload) => userRpc("admin_upsert_commercial_offer", { payload })
 
 export const adminFetchTelemetrySummary = async (payload = {}) => report(await userRpc("admin_fetch_telemetry_summary", { payload }))
@@ -761,9 +722,6 @@ export function friendlyApiError(error) {
   if (error?.status === 401 || /jwt expired|invalid token/i.test(message)) return "登录状态已失效，请重新登录。"
   if (error?.status >= 500 || /upstream gateway returned html/i.test(message)) return "服务暂时不可用，请稍后重试。"
   if (/invalid login credentials/i.test(message)) return "邮箱或密码不正确。"
-  if (/insufficient|credit|quota/i.test(message)) return "价格查询额度不足，请稍后再试。"
-  if (/no_price_tasks_available/i.test(message)) return "当前没有可领取的补价任务。"
-  if (/daily_task_claim_limit_reached/i.test(message)) return "今天领取任务的次数已达上限。"
   if (/daily product registration limit reached/i.test(message)) return "今日新商品登记已达上限，请明天再试。"
   if (/real product name required|complete product details before approval/i.test(message)) return "请先填写真实商品名称并完善资料，再完成审核。"
   if (/failed to fetch|network/i.test(message)) return "网络连接失败，请检查后重试。"

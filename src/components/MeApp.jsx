@@ -1,4 +1,4 @@
-import { Download, ListChecks, LoaderCircle, LogOut, Save, SkipForward, Sparkles, Trash2 } from "lucide-react"
+import { Download, LoaderCircle, LogOut, Save, Trash2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
 import AppShell, { AppLoading } from "@/components/AppShell"
@@ -13,10 +13,7 @@ import {
 
   clearRecentViews,
   deleteAccount,
-  fetchCreditLedger,
-  fetchCreditSummary,
   fetchCurrentProfile,
-  fetchActivePriceTask,
   fetchFavorites,
   fetchFavoritePriceChanges,
   fetchMyPriceAlerts,
@@ -31,7 +28,6 @@ import {
   searchProducts,
   fetchStoresByIds,
   signOut,
-  skipPriceTask,
   toggleFavorite,
   upsertPriceAlert,
 } from "@/lib/aprice-api.mjs"
@@ -58,21 +54,17 @@ export default function MeApp() {
   const [favorites, setFavorites] = useState([])
   const [favoriteChanges, setFavoriteChanges] = useState([])
   const [priceAlerts, setPriceAlerts] = useState([])
-  const [credit, setCredit] = useState(null)
-  const [ledger, setLedger] = useState([])
-  const [historyMore, setHistoryMore] = useState({ logs: false, credits: false })
+  const [historyMore, setHistoryMore] = useState(false)
   const [historyBusy, setHistoryBusy] = useState(false)
   const [historyError, setHistoryError] = useState("")
   const [exporting, setExporting] = useState(false)
   const [submissions, setSubmissions] = useState([])
   const [recentViews, setRecentViews] = useState([])
-  const [task, setTask] = useState(null)
   const [dataTab, setDataTab] = useState("favorites")
   const [loading, setLoading] = useState(true)
   const [status, setStatus] = useState("")
   const [savingLog, setSavingLog] = useState(false)
   const [savingPassword, setSavingPassword] = useState(false)
-  const [taskBusy, setTaskBusy] = useState(false)
   const [savingAlert, setSavingAlert] = useState(false)
   const [deletingAccount, setDeletingAccount] = useState(false)
   const [deleteConfirmation, setDeleteConfirmation] = useState("")
@@ -95,19 +87,16 @@ export default function MeApp() {
       setSession(activeSession)
       if (!activeSession) return
       const results = await Promise.allSettled([
-        fetchCurrentProfile(), searchProducts("", 500, { curated: false }), fetchPersonalLogs(activeSession.user.id, { limit: 30 }), fetchFavorites(activeSession.user.id), fetchCreditSummary(), fetchCreditLedger(20), fetchMyProductSubmissions(activeSession.user.id), fetchActivePriceTask(), fetchFavoritePriceChanges({ days: 7 }), fetchMyPriceAlerts(),
+        fetchCurrentProfile(), searchProducts("", 50, { curated: false }), fetchPersonalLogs(activeSession.user.id, { limit: 30 }), fetchFavorites(activeSession.user.id), fetchMyProductSubmissions(activeSession.user.id), fetchFavoritePriceChanges({ days: 7 }), fetchMyPriceAlerts(),
       ])
       const value = (index, fallback) => results[index].status === "fulfilled" ? results[index].value : fallback
       const loadedProducts = value(1, [])
       const favoriteRows = value(3, [])
-      const activeTask = value(7, null)
       const loadedProductIds = new Set(loadedProducts.map((item) => String(item.id)))
-      const relatedProductIds = [
-        ...favoriteRows.filter((item) => item.entity_type === "product").map((item) => item.entity_id),
-        activeTask?.product_id,
-      ].filter((id) => id && !loadedProductIds.has(String(id)))
+      const relatedProductIds = favoriteRows.filter((item) => item.entity_type === "product")
+        .map((item) => item.entity_id).filter((id) => id && !loadedProductIds.has(String(id)))
       let partialLoad = results.some(({ status }) => status === "rejected")
-      const relatedStoreIds = [...favoriteRows.filter(item => item.entity_type === "store").map(item => item.entity_id), activeTask?.store_id].filter(Boolean)
+      const relatedStoreIds = favoriteRows.filter(item => item.entity_type === "store").map(item => item.entity_id).filter(Boolean)
       const [relatedProducts, relatedStores] = await Promise.all([
         fetchProductsByIds(relatedProductIds).catch(() => { partialLoad = true; return [] }),
         fetchStoresByIds(relatedStoreIds).catch(() => { partialLoad = true; return [] }),
@@ -117,13 +106,10 @@ export default function MeApp() {
       setStores(relatedStores)
       setLogs(value(2, []))
       setFavorites(favoriteRows)
-      setCredit(value(4, null))
-      setLedger(value(5, []))
-      setHistoryMore({ logs: value(2, []).length === 30, credits: value(5, []).length === 20 })
-      setSubmissions(value(6, []))
-      setTask(activeTask)
-      setFavoriteChanges(value(8, { items: [] }).items)
-      setPriceAlerts(value(9, []))
+      setHistoryMore(value(2, []).length === 30)
+      setSubmissions(value(4, []))
+      setFavoriteChanges(value(5, { items: [] }).items)
+      setPriceAlerts(value(6, []))
       if (partialLoad) setStatus("部分账户数据暂时无法加载，请刷新页面重试。")
     } catch (error) { setStatus(friendlyApiError(error)) } finally { setLoading(false) }
   }
@@ -184,7 +170,7 @@ export default function MeApp() {
       setLogForm((value) => ({ ...value, price_yen: "", note: "" }))
       const nextLogs = await fetchPersonalLogs(session.user.id, { limit: 30 })
       setLogs(nextLogs)
-      setHistoryMore((value) => ({ ...value, logs: nextLogs.length === 30 }))
+      setHistoryMore(nextLogs.length === 30)
       setStatus("价格记录已保存。")
       globalThis.requestAnimationFrame?.(() => priceInputRef.current?.focus())
     } catch (error) { setStatus(friendlyApiError(error)) } finally { setSavingLog(false) }
@@ -216,12 +202,6 @@ export default function MeApp() {
       setAlertForm(blankAlert)
       setStatus(alertForm.is_active ? "降价提醒已保存。" : "降价提醒已停用。")
     } catch (error) { setStatus(friendlyApiError(error)) } finally { setSavingAlert(false) }
-  }
-
-  const skipTask = async () => {
-    if (taskBusy) return
-    setTaskBusy(true)
-    try { await skipPriceTask(task.id); setTask(null); setStatus("已跳过当前任务。") } catch (error) { setStatus(friendlyApiError(error)) } finally { setTaskBusy(false) }
   }
 
   const updateAccountPassword = async (event) => {
@@ -265,13 +245,12 @@ export default function MeApp() {
           if (page.length < 100) return rows
         }
       }
-      const [allLogs, allCredits, allFavorites, allSubmissions] = await Promise.all([
+      const [allLogs, allFavorites, allSubmissions] = await Promise.all([
         allPages((offset) => fetchPersonalLogs(session.user.id, { limit: 100, offset })),
-        allPages((offset) => fetchCreditLedger(100, offset)),
         allPages((offset) => fetchFavorites(session.user.id, { limit: 100, offset })),
         allPages((offset) => fetchMyProductSubmissions(session.user.id, 100, offset)),
       ])
-      const content = JSON.stringify({ exported_at: new Date().toISOString(), profile, price_logs: allLogs, favorites: allFavorites, favorite_price_changes: favoriteChanges, price_alerts: priceAlerts, credit, credit_ledger: allCredits, product_submissions: allSubmissions, recent_views: recentViews }, null, 2)
+      const content = JSON.stringify({ exported_at: new Date().toISOString(), profile, price_logs: allLogs, favorites: allFavorites, favorite_price_changes: favoriteChanges, price_alerts: priceAlerts, product_submissions: allSubmissions, recent_views: recentViews }, null, 2)
       const url = URL.createObjectURL(new Blob([content], { type: "application/json" }))
       const link = document.createElement("a")
       link.href = url
@@ -284,17 +263,14 @@ export default function MeApp() {
     } catch (error) { setStatus(friendlyApiError(error)) } finally { setExporting(false) }
   }
 
-  const loadMoreHistory = async (kind) => {
+  const loadMoreHistory = async () => {
     if (historyBusy) return
     setHistoryBusy(true)
     setHistoryError("")
     try {
-      const rows = kind === "logs"
-        ? await fetchPersonalLogs(session.user.id, { limit: 30, offset: logs.length })
-        : await fetchCreditLedger(20, ledger.length)
-      const update = kind === "logs" ? setLogs : setLedger
-      update((current) => [...current, ...rows.filter((row) => !current.some((item) => item.id === row.id))])
-      setHistoryMore((value) => ({ ...value, [kind]: rows.length === (kind === "logs" ? 30 : 20) }))
+      const rows = await fetchPersonalLogs(session.user.id, { limit: 30, offset: logs.length })
+      setLogs((current) => [...current, ...rows.filter((row) => !current.some((item) => item.id === row.id))])
+      setHistoryMore(rows.length === 30)
     } catch (error) {
       setHistoryError(friendlyApiError(error))
     } finally { setHistoryBusy(false) }
@@ -313,14 +289,12 @@ export default function MeApp() {
     ["favorites", "收藏与提醒", favorites.length],
     ["recent", "最近浏览", recentViews.length],
     ["logs", "价格记录", logs.length],
-    ...(ledger.length ? [["credits", "历史积分", ledger.length]] : []),
     ["submissions", "商品提交", submissions.length],
   ]
   const dataInfo = {
     logs: ["价格记录", "个人记录仅自己可见。"],
     recent: ["最近浏览", "保存在当前设备。"],
     favorites: ["收藏与降价提醒", "快速返回常看的商品与门店。"],
-    credits: ["积分流水", "查询消耗与贡献奖励记录。"],
     submissions: ["商品提交", "查看扫码补录的审核进度。"],
   }
   const dataCompareIds = (dataTab === "recent" ? recentViews.map(({ id }) => id) : dataTab === "favorites" ? favorites.filter(({ entity_type }) => entity_type === "product").map(({ entity_id }) => entity_id) : []).slice(0, 6)
@@ -329,7 +303,7 @@ export default function MeApp() {
   const reviewLabels = { pending: "待审核", approved: "已通过", rejected: "未通过" }
 
   if (loading) return <AppShell title="个人中心"><AppLoading label="正在同步账户" /></AppShell>
-  if (!session) return <AppShell eyebrow="个人中心" title="登录后管理自己的价格。" description="收藏、记录、额度和任务会同步到你的 LOWPRICE 账号。"><div className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8"><Button asChild><a href={appPath(`/login/?redirect=${encodeURIComponent(appPath("/me/"))}`)}>登录或注册</a></Button></div></AppShell>
+  if (!session) return <AppShell eyebrow="个人中心" title="登录后管理自己的价格。" description="收藏、价格记录和降价提醒会同步到你的 LOWPRICE 账号。"><div className="mx-auto max-w-[1200px] px-4 pb-24 sm:px-6 lg:px-8"><Button asChild><a href={appPath(`/login/?redirect=${encodeURIComponent(appPath("/me/"))}`)}>登录或注册</a></Button></div></AppShell>
 
   return (
     <AppShell title={profile?.full_name || "我的账户"} description={session.user.email} session={session} profile={profile} actions={<div className="flex flex-wrap gap-2"><GlassButton size="lg" pull={false} onClick={exportAccountData} disabled={exporting}><Download /> 导出数据</GlassButton><GlassButton size="lg" pull={false} onClick={logout}><LogOut /> 退出登录</GlassButton></div>}>
@@ -349,12 +323,11 @@ export default function MeApp() {
               {dataTab === "logs" && <div className={listClass}>{logs.length ? logs.map((log) => <div key={log.id} className={rowClass}><div className="min-w-0"><p className="truncate font-medium">{log.products?.name || productNames.get(String(log.product_id)) || log.product_id}</p><p className="mt-1 truncate text-xs text-muted-foreground">{log.stores?.name || storeNames.get(String(log.store_id)) || "未指定门店"}，{formatDate(log.purchased_at || log.created_at)}{log.note ? `，${log.note}` : ""}</p></div><span className="shrink-0 font-mono font-semibold">{formatPrice(log.price_yen)}</span></div>) : <div className="py-10 text-center"><p className="text-sm text-muted-foreground">还没有价格记录。</p><Button asChild variant="outline" className="mt-4"><a href={"#quick-log"}>记录第一笔价格</a></Button></div>}</div>}
               {dataTab === "recent" && <div className={listClass}>{recentViews.length ? recentViews.map((item) => <div key={item.id} className={rowClass}><div className="min-w-0"><p className="truncate font-medium">{item.name}</p><p className="mt-1 truncate text-xs text-muted-foreground">{item.brand || "品牌未登记"}，{item.pack || "规格未登记"}，{formatDate(item.viewed_at)}</p></div><Button asChild size="sm" variant="ghost"><a href={appPath(`/product/?id=${encodeURIComponent(item.id)}`)}>打开</a></Button></div>) : <div className="py-10 text-center"><p className="text-sm text-muted-foreground">暂无浏览记录。</p><Button asChild variant="outline" className="mt-4"><a href={appPath("/")}>去找商品</a></Button></div>}</div>}
               {dataTab === "favorites" && <>{favoriteProducts.length > 0 && <form id="price-alert-form" aria-describedby="price-alert-help" onSubmit={saveAlert} className="mt-5 grid scroll-mt-24 gap-3 border-y py-4 sm:grid-cols-[minmax(0,1fr)_9rem_auto_auto] sm:items-end"><label><span className="mb-2 block text-sm font-medium">降价提醒商品</span><select value={alertForm.product_id} onChange={(event) => { const productId = event.target.value; const alert = alertByProduct.get(String(productId)); const currentPrice = favoriteChangeByProduct.get(String(productId))?.current_min_price_yen; setAlertForm({ product_id: productId, target_price_yen: alert?.target_price_yen ?? currentPrice ?? "", is_active: alert?.is_active ?? true }) }} className="h-11 w-full rounded-xl border bg-background px-3 text-sm" required><option value="">选择收藏商品</option>{favoriteProducts.map((item) => <option key={item.id} value={item.entity_id}>{productNames.get(String(item.entity_id)) || item.entity_id}</option>)}</select></label><label><span className="mb-2 block text-sm font-medium">目标价（日元）</span><Input type="number" min="1" value={alertForm.target_price_yen} onChange={(event) => setAlertForm({ ...alertForm, target_price_yen: event.target.value })} required /></label><label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={alertForm.is_active} onChange={(event) => setAlertForm({ ...alertForm, is_active: event.target.checked })} className="size-4 accent-primary" />启用提醒</label><Button type="submit" disabled={savingAlert}>{savingAlert ? <LoaderCircle className="animate-spin" /> : <Save />}{savingAlert ? "保存中" : "保存提醒"}</Button></form>}{favoriteProducts.length > 0 && <p id="price-alert-help" className="mt-3 text-xs leading-relaxed text-muted-foreground">达到目标价后发送到注册邮箱，相同或更高价格不重复提醒。停用后不再领取待发邮件；已进入发送流程的邮件可能仍会送达。</p>}<div className={favoriteProducts.length ? "divide-y" : listClass}>{favorites.length ? favorites.map((item) => { const label = item.entity_type === "product" ? productNames.get(String(item.entity_id)) : storeNames.get(String(item.entity_id)); const change = item.entity_type === "product" ? favoriteChangeByProduct.get(String(item.entity_id)) : null; const alert = item.entity_type === "product" ? alertByProduct.get(String(item.entity_id)) : null; const difference = Math.abs(Number(change?.change_yen) || 0); const changeLabel = change?.change_direction === "down" ? `降 ${formatPrice(difference)}` : change?.change_direction === "up" ? `涨 ${formatPrice(difference)}` : change?.change_direction === "same" ? "价格持平" : change?.change_direction === "new" ? "新增报价" : change ? "近期无报价" : ""; return <div key={item.id} className="flex flex-col gap-3 py-4 transition-colors hover:bg-muted/35 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0"><p className="truncate font-medium">{label || item.entity_id}</p><p className="mt-1 text-xs text-muted-foreground">{item.entity_type === "product" ? "商品" : "门店"}，{change?.latest_collected_at ? `价格更新 ${formatDate(change.latest_collected_at)}` : formatDate(item.created_at)}{alert ? `，提醒 ≤ ${formatPrice(alert.target_price_yen)}（${alert.is_active ? "已启用" : "已停用"}）` : ""}</p></div><div className="flex flex-wrap items-center justify-end gap-1">{change && <div className="mr-auto text-left sm:mr-2 sm:text-right"><p className="font-mono font-semibold">{change.current_min_price_yen != null && Number.isFinite(Number(change.current_min_price_yen)) ? formatPrice(change.current_min_price_yen) : "—"}</p><p className={`text-xs ${change.change_direction === "down" ? "text-primary" : "text-muted-foreground"}`}>{changeLabel}</p></div>}{item.entity_type === "product" && <Button asChild size="sm" variant="ghost"><a href="#price-alert-form" onClick={() => setAlertForm({ product_id: String(item.entity_id), target_price_yen: alert?.target_price_yen ?? change?.current_min_price_yen ?? "", is_active: alert?.is_active ?? true })}>{alert ? "编辑提醒" : "设提醒"}</a></Button>}{item.entity_type === "product" && <Button asChild size="sm" variant="ghost"><a href={appPath(`/product/?id=${encodeURIComponent(item.entity_id)}`)}>打开</a></Button>}<Button size="sm" variant="ghost" onClick={() => removeFavorite(item)}>移除</Button></div></div> }) : <div className="py-10 text-center"><p className="text-sm text-muted-foreground">收藏商品后，可在这里设置降价提醒。</p><Button asChild variant="outline" className="mt-4"><a href={appPath("/")}>去找商品</a></Button></div>}</div></>}
-              {dataTab === "credits" && <><div className={listClass}>{ledger.length ? ledger.map((item) => <div key={item.id} className={rowClass}><div className="min-w-0"><p className="truncate font-medium">{item.reason || "积分变动"}</p><p className="mt-1 truncate text-xs text-muted-foreground">{formatDate(item.created_at)}{item.note ? `，${item.note}` : ""}</p></div><span className={`shrink-0 font-mono font-semibold ${Number(item.amount) > 0 ? "text-primary" : ""}`}>{Number(item.amount) > 0 ? "+" : ""}{item.amount}</span></div>) : <div className="py-10 text-center"><p className="text-sm text-muted-foreground">暂无积分流水。</p><Button asChild variant="outline" className="mt-4"><a href={"#price-tasks"}>查看补价任务</a></Button></div>}</div></>}
               {dataTab === "submissions" && <div className={listClass}>{submissions.length ? submissions.map((item) => <div key={item.id} className={rowClass}><div className="min-w-0"><p className="truncate font-medium">{item.name}</p><p className="mt-1 text-xs text-muted-foreground">JAN {item.barcode}，{formatDate(item.created_at)}</p></div><Badge variant={item.review_status === "approved" ? "default" : "outline"}>{reviewLabels[item.review_status] || "状态未知"}</Badge></div>) : <div className="py-10 text-center"><p className="text-sm text-muted-foreground">暂无商品补录记录。</p><Button asChild variant="outline" className="mt-4"><a href={appPath("/scan/")}>扫码补录商品</a></Button></div>}</div>}
-              {(dataTab === "logs" || dataTab === "credits") && <div className="mt-4 space-y-3">
-                <p className="text-xs text-muted-foreground" role="status">已显示 {dataTab === "logs" ? logs.length : ledger.length} 条{historyMore[dataTab] ? "" : "，没有更多记录"}</p>
+              {dataTab === "logs" && <div className="mt-4 space-y-3">
+                <p className="text-xs text-muted-foreground" role="status">已显示 {logs.length} 条{historyMore ? "" : "，没有更多记录"}</p>
                 {historyError && <p role="alert" className="text-sm text-destructive">{historyError}</p>}
-                {historyMore[dataTab] && <Button variant="outline" disabled={historyBusy} onClick={() => loadMoreHistory(dataTab)}>{historyBusy ? "正在加载" : historyError ? "重试加载" : "加载更多记录"}</Button>}
+                {historyMore && <Button variant="outline" disabled={historyBusy} onClick={loadMoreHistory}>{historyBusy ? "正在加载" : historyError ? "重试加载" : "加载更多记录"}</Button>}
               </div>}
             </div>
           </section>
@@ -372,11 +345,6 @@ export default function MeApp() {
               </form>
             </section>
 
-            {task && <section id="price-tasks" className={`${panelClass} scroll-mt-24`}>
-              <div className="flex items-start justify-between"><div><h2 className="text-xl font-semibold">随机补价任务</h2><p className="mt-1 text-sm text-muted-foreground">审核通过后获得 {credit?.approved_contribution_reward ?? 0} 积分。</p></div><ListChecks className="size-5 text-primary" /></div>
-              {task && <div className="mt-5 rounded-2xl bg-muted p-4"><div className="flex items-start justify-between gap-3"><div><p className="font-medium">{productNames.get(String(task.product_id)) || task.product_id}</p><p className="mt-1 text-sm text-muted-foreground">{storeNames.get(String(task.store_id)) || task.store_id || "任意门店"}</p></div><Badge variant="outline">进行中</Badge></div>{task.expires_at && <p className="mt-3 text-xs text-muted-foreground">有效期至 {formatDate(task.expires_at, true)}</p>}<div className="mt-4 flex gap-2"><Button asChild size="sm"><a href={appPath(`/product/?id=${encodeURIComponent(task.product_id)}&task=1${task.store_id ? `&store=${encodeURIComponent(task.store_id)}` : ""}#record-price`)}>记录这个价格</a></Button><Button size="sm" variant="outline" onClick={skipTask} disabled={taskBusy}>{taskBusy ? <LoaderCircle className="animate-spin" /> : <SkipForward />} {taskBusy ? "处理中" : "跳过"}</Button></div></div>}
-            </section>}
-
             <details className={panelClass}>
               <summary className="cursor-pointer font-semibold">修改密码</summary>
               <form onSubmit={updateAccountPassword} className="mt-5 space-y-3">{[["当前密码", "current"], ["新密码", "next"], ["确认新密码", "confirm"]].map(([label, key]) => <label key={key}><span className="mb-2 block text-sm font-medium">{label}</span><Input type="password" value={passwordForm[key]} onChange={(event) => setPasswordForm({ ...passwordForm, [key]: event.target.value })} required disabled={savingPassword} /></label>)}<Button type="submit" variant="outline" className="w-full" disabled={savingPassword}>{savingPassword && <LoaderCircle className="animate-spin" />}{savingPassword ? "正在更新" : "更新密码"}</Button></form>
@@ -384,7 +352,7 @@ export default function MeApp() {
 
             <details className={`${panelClass} border-destructive/30`}>
               <summary className="cursor-pointer font-semibold text-destructive">删除账户</summary>
-              <div className="mt-5 space-y-3"><p className="text-sm leading-6 text-muted-foreground">这会永久删除账户、个人价格记录、收藏、积分和提醒，且无法恢复。遥测和运营记录中的账户标识将解除关联。</p><label><span className="mb-2 block text-sm font-medium">输入“删除账户”确认</span><Input value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} disabled={deletingAccount} /></label><Button variant="destructive" className="w-full" onClick={removeAccount} disabled={deleteConfirmation !== "删除账户" || deletingAccount}>{deletingAccount ? <LoaderCircle className="animate-spin" /> : <Trash2 />}{deletingAccount ? "正在删除" : "永久删除账户"}</Button></div>
+              <div className="mt-5 space-y-3"><p className="text-sm leading-6 text-muted-foreground">这会永久删除账户、个人价格记录、收藏和降价提醒，且无法恢复。遥测和运营记录中的账户标识将解除关联。</p><label><span className="mb-2 block text-sm font-medium">输入“删除账户”确认</span><Input value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} disabled={deletingAccount} /></label><Button variant="destructive" className="w-full" onClick={removeAccount} disabled={deleteConfirmation !== "删除账户" || deletingAccount}>{deletingAccount ? <LoaderCircle className="animate-spin" /> : <Trash2 />}{deletingAccount ? "正在删除" : "永久删除账户"}</Button></div>
             </details>
           </div>
         </div>

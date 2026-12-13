@@ -60,7 +60,7 @@ begin
   end if;
   execute 'reset role';
 
-  for signature in select unnest(array['claim_price_alert_deliveries(jsonb)', 'complete_price_alert_delivery(jsonb)', 'enqueue_price_alert_deliveries()', 'refill_price_tasks(jsonb)']) loop
+  for signature in select unnest(array['claim_price_alert_deliveries(jsonb)', 'complete_price_alert_delivery(jsonb)', 'enqueue_price_alert_deliveries()']) loop
     if has_function_privilege('anon', 'public.' || signature, 'execute')
       or has_function_privilege('authenticated', 'public.' || signature, 'execute')
       or not has_function_privilege('service_role', 'public.' || signature, 'execute') then

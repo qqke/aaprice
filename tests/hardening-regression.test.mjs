@@ -59,11 +59,9 @@ test("fetchShelfProducts isolates malformed barcodes and never sends HTML syntax
 test("POST/RPC mutations never retry on 503 and fail-fast input checks reject invalid calls upfront", async (t) => {
   globalThis.__APriceConfig = { supabaseUrl: "https://catalog.example", supabaseAnonKey: "fixture" }
   t.after(() => { delete globalThis.__APriceConfig })
-  const { fetchPricesForProduct, savePersonalLog, toggleFavorite } = await import("../src/lib/aprice-api.mjs")
+  const { fetchStoreQuotes, savePersonalLog, toggleFavorite } = await import("../src/lib/aprice-api.mjs")
 
-  await assert.rejects(fetchPricesForProduct("", { token: "t" }), TypeError)
-  await assert.rejects(fetchPricesForProduct("p1", { token: "t", lat: 35.6 }), RangeError)
-  await assert.rejects(fetchPricesForProduct("p1", { token: "t", lat: 95, lng: 139 }), RangeError)
+  await assert.rejects(fetchStoreQuotes(""), TypeError)
   await assert.rejects(toggleFavorite("bad_type", "p1"), TypeError)
   await assert.rejects(toggleFavorite("product", ""), TypeError)
   await assert.rejects(saveShelfChunks([], {}), TypeError)
@@ -74,8 +72,8 @@ test("POST/RPC mutations never retry on 503 and fail-fast input checks reject in
     return new Response(JSON.stringify({ message: "unavailable" }), { status: 503 })
   })
   const fakeApi = await import("../src/lib/aprice-api.mjs")
-  // Directly exercise request retry policy through fetchPricesForProduct (POST RPC).
-  await assert.rejects(fakeApi.fetchPricesForProduct("p1", { token: "t" }), (err) => err.status === 503)
+  // Directly exercise request retry policy through fetchStoreQuotes (POST RPC).
+  await assert.rejects(fakeApi.fetchStoreQuotes("p1"), (err) => err.status === 503)
   assert.equal(rpcCalls, 1, "POST RPC must never auto-retry on 503")
   await assert.rejects(savePersonalLog({ product_id: "p1", price_yen: 3_000_000_000 }), /日元价格/)
 })
@@ -152,7 +150,7 @@ test("Schwartzian filterProducts and O(N) offersFromPriceRows handle scale witho
 
 test("structured diagnostic breadcrumbs redact sensitive fields for 3AM P0 triage", () => {
   logDiagnostic("api", "error", "p0_test_event", {
-    endpoint: "rpc/fetch_product_prices",
+    endpoint: "rpc/public_store_quotes",
     status: 500,
     token: "secret-jwt",
     email: "user@example.com",

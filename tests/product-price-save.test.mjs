@@ -10,7 +10,7 @@ function setup(overrides = {}) {
   const context = {
     priceSaveBusy: { current: false }, savedPersonalEntries: { current: new Set() },
     form: { store_id: "store", price_yen: "980", note: "", evidence_url: "", share_to_public: true },
-    session: { user: { id: "test-user" } }, productId: "product", taskFlow: true,
+    session: { user: { id: "test-user" } }, productId: "product",
     setSavingPrice() {}, setStatus(value) { calls.status = value }, setForm(value) { calls.form = value }, setLogs() {},
     async savePersonalLog() { calls.private++ }, async submitStorePrice() { calls.public++ },
     async recordTelemetryEvent() { calls.telemetry++ }, async fetchPersonalLogs() { return [] },
@@ -20,7 +20,7 @@ function setup(overrides = {}) {
   return { calls, context, save: () => save({ preventDefault() {} }) }
 }
 
-test("unchecked task submission reports only private success", async () => {
+test("unchecked public sharing reports only private success", async () => {
   const state = setup()
   state.context.form.share_to_public = false
   await state.save()
@@ -40,14 +40,14 @@ test("public failure preserves form and retries without duplicating confirmed pr
   await state.save()
   assert.equal(state.calls.private, 1)
   assert.equal(attempts, 2)
-  assert.equal(state.calls.telemetry, 1)
-  assert.equal(state.calls.status, "补价任务已提交审核，审核通过后发放积分。")
+  assert.equal(state.calls.telemetry, 0)
+  assert.equal(state.calls.status, "个人记录已保存，公共价格已提交审核。")
 })
 
 test("list refresh failure cannot turn a successful submission into a save error", async () => {
   const state = setup({ async fetchPersonalLogs() { throw new Error("offline") } })
   await state.save()
-  assert.match(state.calls.status, /^补价任务已提交审核.*记录列表暂未刷新/)
+  assert.match(state.calls.status, /^个人记录已保存，公共价格已提交审核.*记录列表暂未刷新/)
   assert.equal(state.calls.public, 1)
   assert.equal(state.context.priceSaveBusy.current, false)
 })
@@ -59,4 +59,15 @@ test("private save failure prevents public submission and concurrent submits are
   assert.equal(state.calls.public, 0)
   assert.equal(state.context.savedPersonalEntries.current.size, 0)
   assert.equal(state.context.priceSaveBusy.current, false)
+})
+
+test("public price feedback reflects actual approval and prior rejection", async () => {
+  for (const [result, message] of [
+    [{ review_status: "approved" }, "个人记录已保存，公共价格已通过审核。"],
+    [[{ review_status: "rejected" }], "个人记录已保存，这条公共价格此前未通过审核。"],
+  ]) {
+    const state = setup({ async submitStorePrice() { return result } })
+    await state.save()
+    assert.equal(state.calls.status, message)
+  }
 })

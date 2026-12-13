@@ -41,7 +41,6 @@ const COMPARE_SELECTION_KEY = "aprice:compare-selection"
 export default function ProductApp() {
   const pageParams = typeof window === "undefined" ? new URLSearchParams() : new URLSearchParams(window.location.search)
   const productId = pageParams.get("id") || ""
-  const taskFlow = pageParams.get("task") === "1"
   const requestedStoreId = String(pageParams.get("store") || "").slice(0, 128)
   const scannedPrice = pageParams.get("price") || ""
   const scanIntent = pageParams.get("scan") === "1"
@@ -75,8 +74,8 @@ export default function ProductApp() {
   const [status, setStatus] = useState("")
   const [storeSearch, setStoreSearch] = useState("")
   const [visibleStoreLimit, setVisibleStoreLimit] = useState(20)
-  const [recordOpen, setRecordOpen] = useState(recordIntent || taskFlow || Boolean(scannedPrice) || (typeof window !== "undefined" && window.location.hash === "#record-price"))
-  const [form, setForm] = useState({ store_id: requestedStoreId, price_yen: /^\d+$/.test(scannedPrice) ? scannedPrice : "", note: "", evidence_url: "", share_to_public: taskFlow })
+  const [recordOpen, setRecordOpen] = useState(recordIntent || Boolean(scannedPrice) || (typeof window !== "undefined" && window.location.hash === "#record-price"))
+  const [form, setForm] = useState({ store_id: requestedStoreId, price_yen: /^\d+$/.test(scannedPrice) ? scannedPrice : "", note: "", evidence_url: "", share_to_public: false })
   const storeSearchResult = useStoreSearch(storeSearch, { enabled: Boolean(session), location, physicalOnly: true })
 
   const loadPrivate = async (id, activeSession) => {
@@ -265,13 +264,16 @@ export default function ProductApp() {
         savedPersonalEntries.current.add(entryKey)
       }
       personalSaved = true
+      let successMessage = "个人价格记录已保存。"
       if (form.share_to_public) {
-        await submitStorePrice({ ...entry, store_id: form.store_id, evidence_url: form.evidence_url.trim(), share_to_public: true })
-        if (taskFlow) void recordTelemetryEvent("task_submitted", { product_id: productId, has_store: true }).catch(() => {})
+        const response = await submitStorePrice({ ...entry, store_id: form.store_id, evidence_url: form.evidence_url.trim(), share_to_public: true })
+        const submission = Array.isArray(response) ? response[0] : response
+        successMessage = submission?.review_status === "approved" ? "个人记录已保存，公共价格已通过审核。"
+          : submission?.review_status === "rejected" ? "个人记录已保存，这条公共价格此前未通过审核。"
+          : "个人记录已保存，公共价格已提交审核。"
       }
       setForm({ store_id: "", price_yen: "", note: "", evidence_url: "", share_to_public: false })
       savedPersonalEntries.current.delete(entryKey)
-      const successMessage = form.share_to_public ? taskFlow ? "补价任务已提交审核，审核通过后发放积分。" : "个人记录已保存，公共价格已提交审核。" : "个人价格记录已保存。"
       setStatus(successMessage)
       try {
         const refreshedLogs = await fetchPersonalLogs(session.user.id)
@@ -327,7 +329,7 @@ export default function ProductApp() {
               {commercialSection}
 
               {session && <details open={recordOpen} onToggle={(event) => setRecordOpen(event.currentTarget.open)} id="record-price" className="scroll-mt-24 rounded-2xl border bg-card p-4 sm:p-6">
-                <summary className="cursor-pointer text-lg font-semibold">{taskFlow ? "完成补价任务" : "记录价格"}</summary><div><p className="mt-2 text-sm text-muted-foreground">{taskFlow ? !form.share_to_public ? "当前仅保存私人记录，不会提交任务审核。" : requestedStoreId ? "任务门店已预选；保存时会同时提交公共价格审核。" : "选择门店并输入价格；保存时会同时提交公共价格审核。" : "只需选择门店并输入价格。"}</p></div>
+                <summary className="cursor-pointer text-lg font-semibold">记录价格</summary>
                 <form onSubmit={savePrice} className="mt-6 grid gap-4 sm:grid-cols-2">
                   {priceField}
                   <div className="flex items-end"><GlassButton type="submit" material="tinted" size="lg" pull={false} className="bg-primary text-primary-foreground" disabled={savingPrice}>{savingPrice ? <LoaderCircle className="animate-spin" /> : <Save />}{savingPrice ? "正在保存" : "保存价格"}</GlassButton></div>

@@ -79,7 +79,7 @@ select jsonb_pretty(jsonb_build_object(
   'worker_functions_executable_by_client', coalesce((
     select jsonb_agg(functions.function_name order by functions.function_name)
     from definer_functions functions join pg_proc p on p.oid = functions.oid
-    where p.proname in ('claim_price_alert_deliveries', 'complete_price_alert_delivery', 'enqueue_price_alert_deliveries', 'refill_price_tasks')
+    where p.proname in ('claim_price_alert_deliveries', 'complete_price_alert_delivery', 'enqueue_price_alert_deliveries')
       and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))
   ), '[]'::jsonb),
   'client_table_access_review', coalesce((

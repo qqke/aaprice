@@ -14,13 +14,12 @@ const hex=Buffer.from(JSON.stringify(rows)).toString('hex')
 const sql=`\\set ON_ERROR_STOP on
 begin;
 select pg_advisory_xact_lock(hashtext('aaprice-drugstore-import'));
-lock table public.stores, public.prices, public.user_price_logs, public.price_tasks, public.commercial_offers in share row exclusive mode;
+lock table public.stores, public.prices, public.user_price_logs, public.commercial_offers in share row exclusive mode;
 create temp table revert_batch as select * from jsonb_to_recordset(convert_from(decode('${hex}','hex'),'UTF8')::jsonb) as x(id text,name text,chain_name text,address text,lat double precision,lng double precision,hours text);
 do $$ begin
   if (select count(*) from public.stores s join revert_batch e using(id) where (s.name,s.chain_name,s.address,s.lat,s.lng,s.hours) is not distinct from (e.name,e.chain_name,e.address,e.lat,e.lng,e.hours)) <> ${rows.length} then raise exception 'Batch rows missing or modified; abort rollback'; end if;
   if exists(select 1 from public.prices join revert_batch on store_id=revert_batch.id)
     or exists(select 1 from public.user_price_logs join revert_batch on store_id=revert_batch.id)
-    or exists(select 1 from public.price_tasks join revert_batch on store_id=revert_batch.id)
     or exists(select 1 from public.commercial_offers join revert_batch on store_id=revert_batch.id)
   then raise exception 'Batch has linked user data; abort rollback'; end if;
 end $$;

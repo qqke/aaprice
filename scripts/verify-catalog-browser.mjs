@@ -68,7 +68,6 @@ try {
   await page.route("https://r.jina.ai/**", route => route.fulfill({ status: route.request().url().includes("jancode.xyz") ? 404 : 200, contentType: "text/plain", body: "[別の商品](https://item.rakuten.co.jp/shop/4900000000000/)" }))
   const fixtureLists = {
     user_price_logs: Array.from({ length: 123 }, (_, i) => ({ id: `log-${i}`, product_id: "needle", price_yen: 100, created_at: "2026-10-24T00:00:00Z" })),
-    credit_ledger: Array.from({ length: 137 }, (_, i) => ({ id: `credit-${i}`, amount: 1, reason: "隔离测试", created_at: "2026-10-24T00:00:00Z" })),
     favorites: Array.from({ length: 205 }, (_, i) => ({ id: `favorite-${i}`, entity_type: "store", entity_id: `store-${i}`, created_at: "2026-10-24T00:00:00Z" })),
     product_submissions: Array.from({ length: 111 }, (_, i) => ({ id: `submission-${i}`, name: `隔离商品 ${i}`, barcode: "4511413405048", review_status: "pending", created_at: "2026-10-24T00:00:00Z" })),
   }
@@ -130,10 +129,8 @@ try {
     }
     if (table === "stores") return route.fulfill({ json: [
       ...((url.searchParams.get("id") || "").includes('"sundrug-00000"') ? [{ id: "sundrug-00000", name: "官方在线商店" }] : []),
-      ...((url.searchParams.get("id") || "").includes('"task-store"') ? [{ id: "task-store", name: "任务门店", lat: 35.72, lng: 139.7 }] : []),
       ...((url.searchParams.get("id") || "").includes('"store-0"') ? [{ id: "store-0", name: "远程收藏门店" }] : []),
     ] })
-    if (accountFixtures && table === "get_active_price_task") return route.fulfill({ json: { id: "fixture-task", product_id: "needle", store_id: "task-store", expires_at: "2026-12-01T00:00:00Z" } })
     if (accountFixtures && fixtureLists[table]) {
       assert.equal(url.searchParams.get("user_id"), `eq.${fixtureUserId}`)
       assert.equal(url.searchParams.get("order"), "created_at.desc,id.desc")
@@ -148,8 +145,8 @@ try {
     }
     if (accountFixtures && table === "fetch_favorite_price_changes") return route.fulfill({ json: { days: 7, items: [] } })
     if (accountFixtures && table === "fetch_my_price_alerts") return route.fulfill({ json: [{ product_id: "needle", target_price_yen: 300, is_active: true }] })
-    if (url.pathname.endsWith("/fetch_credit_summary")) return route.fulfill({ json: { balance: 0, daily_free_price_references: 5, references_today: 0 } })
-    if (url.pathname.endsWith("/fetch_product_prices")) { priceQueries++; return route.fulfill({ json: [
+    if (url.pathname.endsWith("/fetch_product_prices")) { priceQueries++; return route.fulfill({ status: 410 }) }
+    if (table === "public_store_quotes") { return route.fulfill({ json: [
       { store_id: "unknown", price_yen: 100, distance_km: null, collected_at: new Date().toISOString(), stores: { name: "未知坐标店", address: "东京某街道", lat: null, lng: null } },
       { store_id: "physical", price_yen: 200, distance_km: 1, collected_at: new Date().toISOString(), stores: { name: "附近实体店", lat: 35.71, lng: 139.7 } },
       { store_id: "sundrug-00000", price_yen: 90, distance_km: 0, collected_at: new Date().toISOString(), stores: { name: "官方在线商店", lat: 35.7, lng: 139.7 } },
@@ -309,7 +306,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByText("近期参考价", { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), true, "ergonomic checks must use touch input")
-  assert.equal(priceQueries, 0, "signed-in public preview must not consume a price query")
+  assert.equal(priceQueries, 0, "no retired metering API calls")
   assert.equal(await page.locator("#record-price").getAttribute("open"), null)
   for (const width of [320, 375, 390]) {
     await page.setViewportSize({ width, height: 844 })
@@ -376,7 +373,6 @@ try {
   await page.goto(origin + "/me/")
   await page.getByRole("button", { name: "导出数据", exact: true }).waitFor()
   await page.getByText("远程收藏门店", { exact: true }).waitFor()
-  await page.getByText("任务门店", { exact: true }).waitFor()
   await page.getByRole("searchbox", { name: "搜索门店", exact: true }).fill("remote-store")
   await page.getByRole("option", { name: "目录外门店", exact: true }).waitFor({ state: "attached" })
   await page.getByLabel("门店", { exact: true }).selectOption("remote-store")
@@ -388,7 +384,7 @@ try {
   const download = await downloadReady
   const exported = JSON.parse(await readFile(await download.path(), "utf8"))
   assert.equal(exported.profile.id, fixtureUserId)
-  for (const [table, key] of [["user_price_logs", "price_logs"], ["credit_ledger", "credit_ledger"], ["favorites", "favorites"], ["product_submissions", "product_submissions"]]) {
+  for (const [table, key] of [["user_price_logs", "price_logs"], ["favorites", "favorites"], ["product_submissions", "product_submissions"]]) {
     assert.deepEqual(exported[key].map(item => item.id), fixtureLists[table].map(item => item.id), `export must include every ${table} page`)
   }
   assert.equal(exported.price_alerts.length, 1)
@@ -617,9 +613,6 @@ try {
   accountFixtures = true
   await page.goto(origin + "/me/")
   await page.getByRole("button", { name: "导出数据", exact: true }).waitFor()
-  await page.getByRole("link", { name: "记录这个价格", exact: true }).click()
-  await page.getByRole("option", { name: /任务门店/ }).waitFor({ state: "attached" })
-  assert.equal(await page.getByLabel("门店", { exact: true }).inputValue(), "task-store")
   await page.goto(origin + "/product/?id=needle&store=sundrug-00000")
   await page.getByText("指定的实体门店未能加载，请重新搜索并选择。", { exact: true }).waitFor()
   assert.equal(await page.getByLabel("门店", { exact: true }).inputValue(), "")
@@ -641,5 +634,5 @@ try {
     }
   }
   assert.deepEqual(errors, [])
-  console.log("Browser checks passed: missing/broken product image placeholders, public price filtering/sorting, stale pagination, search links/reload, preview retry/empty state, visible commercial exposure, isolated auth callbacks, address maps/nearest store, bounded full-catalog store search, stale store responses/retry/selection retention, task/favorite store names, invalid physical selection rejection, Enter does not submit a price, complete account export, cached-location hydration, 6 responsive/theme views.")
+  console.log("Browser checks passed: missing/broken product image placeholders, public price filtering/sorting, stale pagination, search links/reload, preview retry/empty state, visible commercial exposure, isolated auth callbacks, address maps/nearest store, bounded full-catalog store search, stale store responses/retry/selection retention, favorite store names, invalid physical selection rejection, Enter does not submit a price, complete account export, cached-location hydration, 6 responsive/theme views.")
 } finally { await browser.close() }
