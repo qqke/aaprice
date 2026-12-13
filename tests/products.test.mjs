@@ -194,3 +194,15 @@ test("summarizes only priced shopping-list items and sanitizes saved ids", () =>
   assert.deepEqual(sanitizeCompareSelection(["a", "", "a", null, "b"], 2), ["a", "b"])
   assert.deepEqual(getCompareSelectionFromSearch("?compare=a%2Cb%2Ca%2C%2Cc"), ["a", "b", "c"])
 })
+
+test("store comparisons ignore legacy crawler and online prices", () => {
+  const rows = [
+    { store_id: "sundrug-00000" },
+    { store_id: "example-online" },
+    { store_id: "remote", stores: { name: "公式オンライン" } },
+    { store_id: "archived", source: "crawler" },
+    { store_id: "physical", source: "manual" },
+    { store_id: "branch", source: "community" },
+  ].map(row => ({ ...row, price_yen: 100 }))
+  assert.deepEqual(offersFromPriceRows(rows).map(offer => offer.id).sort(), ["branch", "physical"])
+})

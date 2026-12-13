@@ -180,7 +180,7 @@ export function getImageSrcSet(value) {
 }
 
 export function isOnlineStore(store = {}) {
-  return String(store.id || "") === "sundrug-00000" || /オンライン|online/i.test(String(store.name || ""))
+  return /^(sundrug-00000|.+-online)$/i.test(String(store.id || "")) || /オンライン|online/i.test(String(store.name || ""))
 }
 
 export function distanceKm(lat1, lng1, lat2, lng2) {

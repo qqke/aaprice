@@ -48,7 +48,7 @@ PRICE_ALERT_APP_URL=https://你的站点根路径/
 
 如需从 GitHub 部署函数，再配置 `SUPABASE_ACCESS_TOKEN` 和 `SUPABASE_PROJECT_ID`，然后手动运行 `Deploy Supabase functions` 工作流。所有服务端密钥都不得使用 `PUBLIC_` 前缀。
 
-## Sandrug 商品与价格同步
+## Sandrug 商品资料同步
 
 本地安装 `psql` 后，可用服务端数据库连接刷新线上目录：
 
@@ -56,7 +56,7 @@ PRICE_ALERT_APP_URL=https://你的站点根路径/
 AAPRICE_DB_URL=postgresql://... npm run sundrug:sync
 ```
 
-脚本使用 Sandrug 公开目录，只接受有效 JAN 和正整数日元价格。它会先完成全量抓取及数量校验，再以单一事务更新商品、追加当前可售价格并生成符合条件的降价提醒；同商品同价格在 20 小时内重复执行不会再次写入。公开源最多返回 25,000 件商品，已有但未出现在本轮源数据中的历史商品不会被删除。
+脚本仅按 JAN 更新商品资料。网价、库存和降价提醒不参与目录同步。数据库拒绝 crawler 及已知在线门店报价。
 
 GitHub Actions 每周运行一次 `.github/workflows/sync-sundrug.yml`。在仓库 Settings → Secrets and variables → Actions 配置仅供服务端使用的 `SUPABASE_DB_URL`；未配置时正式同步会明确失败，不会显示成功或跳过。连接串从 Supabase 的 Connect 面板获取，使用支持运行环境网络的 PostgreSQL 连接方式并启用 SSL；不要提交到代码或日志。
 
@@ -81,7 +81,7 @@ node --env-file=.env scripts/import-new-products.mjs artifacts/products-2026-10-
 
 各来源可并行运行；单站并发有界。采集结果和覆盖报告保存在 `artifacts/products-2026-10-22/`（不提交原始数据），导入命令可接多个商品 JSON 文件。先检查对应 `*-report.json` 的失败和覆盖差异；源站限流或过期链接会明确记入报告，不代表完整覆盖。Sundrug 使用 sitemap 补充普通接口的分页上限；松本清按官方分类树拆分搜索窗口；Shopify 目录同时覆盖スギ和クオール。
 
-导入默认只校验并生成 SQL，添加 `--apply` 才写库。它校验 GTIN 校验位与官方来源域名，以商品 ID 和补零至 14 位后的 GTIN 身份跳过已有项（UPC 与补零 EAN 视为同一商品，保留源条码），冲突时忽略；事务提交前逐条校验旧商品指纹。此入口只插入 `products`，不写价格、门店或提醒，不更新旧商品时间戳。报告列出新增、跳过、排除和来源数量；重复执行不会重复插入。官方目录包含的停产商品只作为商品身份保留，不声明库存或当前价格。原有 `sundrug:sync` 仍用于需要更新商品和价格的同步任务。
+导入默认只校验并生成 SQL，添加 `--apply` 才写库。它校验 GTIN 校验位与官方来源域名，以商品 ID 和补零至 14 位后的 GTIN 身份跳过已有项（UPC 与补零 EAN 视为同一商品，保留源条码），冲突时忽略；事务提交前逐条校验旧商品指纹。此入口只插入 `products`，不写价格、门店或提醒，不更新旧商品时间戳。报告列出新增、跳过、排除和来源数量；重复执行不会重复插入。官方目录包含的停产商品只作为商品身份保留，不声明库存或当前价格。商品资料更新使用 `sundrug:sync`。
 
 补采第一轮公开分类之外的商品、失败详情及色号/容量变体：
 

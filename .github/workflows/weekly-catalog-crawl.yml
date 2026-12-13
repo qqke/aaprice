@@ -1,9 +1,6 @@
-name: Daily product and store crawl
+name: Manual catalog crawl
 
 on:
-  schedule:
-    # GitHub Actions cron is UTC: 18:10 UTC is 03:10 JST the next day.
-    - cron: "10 18 * * *"
   workflow_dispatch:
 
 permissions:

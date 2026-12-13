@@ -16,19 +16,13 @@ test("sync fails before fetching with missing or invalid database configuration 
   }
 })
 
-test("rejects malformed and fractional yen without truncating, and counts rejected variants", () => {
-  const valid = ["980", "980.00", "1,280.00", " 2400 ", 1, "2147483647"]
-  const invalid = ["980.50", "980abc", "9,80", "1e3", "0", "-1", "", null, "2147483648", "Infinity", "1 000"]
-  const variants = [...valid, ...invalid].map((price, index) => ({ barcode: String(4901234567800 + index), price }))
-  const product = { title: "商品", variants }
-  const { rows, rejectedVariants } = buildRows([product, { title: "duplicate", variants: [variants[0]] }])
-  assert.deepEqual(rows.map((row) => row.priceYen), [980, 980, 1280, 2400, 1, 2147483647])
-  assert.equal(rejectedVariants, invalid.length)
-  assert.equal(rows[0].name, "duplicate")
-  assert.equal(buildRows([{ title: "", variants: [variants[0]] }]).rejectedVariants, 1)
+test("catalog imports work without a price", () => {
+  const { rows } = buildRows([{ title: "商品", variants: [{ barcode: "4901234567890" }] }])
+  assert.equal(rows.length, 1)
+  assert.equal("priceYen" in rows[0], false)
 })
 
-test("normalizes priced Sandrug variants without inventing identifiers", () => {
+test("normalizes Sandrug variants without inventing identifiers", () => {
   const rows = normalizeProduct({
     title: "テスト\n商品",
     vendor: "テスト製薬",
@@ -53,8 +47,6 @@ test("normalizes priced Sandrug variants without inventing identifiers", () => {
       category: "医薬品",
       description: "乾いた目に うるおい。",
       imageUrl: "https://cdn.example/product.jpg",
-      priceYen: 1280,
-      available: true,
     },
     {
       barcode: "4901234567890",
@@ -64,8 +56,6 @@ test("normalizes priced Sandrug variants without inventing identifiers", () => {
       category: "医薬品",
       description: "乾いた目に うるおい。",
       imageUrl: "https://cdn.example/product.jpg",
-      priceYen: 2400,
-      available: false,
     },
     {
       barcode: "4901234567891",
@@ -75,8 +65,6 @@ test("normalizes priced Sandrug variants without inventing identifiers", () => {
       category: "医薬品",
       description: "乾いた目に うるおい。",
       imageUrl: "https://cdn.example/product.jpg",
-      priceYen: 980,
-      available: true,
     },
   ])
 })
@@ -86,7 +74,7 @@ test("escapes CSV cells for psql copy", () => {
   assert.equal(csvCell(false), '"false"')
 })
 
-test("writes catalog changes and fresh prices atomically", () => {
+test("writes catalog metadata only", () => {
   const sql = syncSql([{
     barcode: "4901234567890",
     name: "商品",
@@ -95,8 +83,6 @@ test("writes catalog changes and fresh prices atomically", () => {
     category: "",
     description: "",
     imageUrl: "",
-    priceYen: 980,
-    available: true,
   }])
 
   assert.match(sql, /begin;/)
@@ -105,7 +91,6 @@ test("writes catalog changes and fresh prices atomically", () => {
   assert.match(sql, /product\.pack ~ '\^\\d\+\$'/)
   assert.match(sql, /description = coalesce\(nullif\(stage\.description, ''\), product\.description\)/)
   assert.match(sql, /last_seen_at = now\(\)/)
-  assert.match(sql, /recent\.collected_at >= now\(\) - interval '20 hours'/)
-  assert.match(sql, /select public\.enqueue_price_alert_deliveries\(\) as alerts_queued/)
+  assert.doesNotMatch(sql, /public\.prices|price_yen|enqueue_price_alert|public\.stores/)
   assert.match(sql, /commit;/)
 })

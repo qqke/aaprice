@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
 
 const ENDPOINT = "https://sundrug-online.com/products.json"
-const STORE_ID = "sundrug-00000"
 const PAGE_SIZE = 250
 const BATCH_SIZE = 2
 const BATCH_DELAY_MS = 1_100
@@ -34,11 +33,7 @@ export function normalizeProduct(product) {
 
   return (product?.variants || []).flatMap((variant) => {
     const barcode = barcodeOf(variant, product)
-    const rawPrice = text(variant?.price)
-    const priceYen = Number(rawPrice.replaceAll(",", ""))
-    if (!barcode || !/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.0+)?$/.test(rawPrice)
-      || !Number.isInteger(priceYen) || priceYen <= 0 || priceYen > 2_147_483_647) return []
-
+    if (!barcode) return []
     return [{
       barcode,
       name,
@@ -47,8 +42,6 @@ export function normalizeProduct(product) {
       category,
       description,
       imageUrl: /^https?:\/\//i.test(imageUrl) ? imageUrl : "",
-      priceYen,
-      available: variant?.available !== false,
     }]
   })
 }
@@ -164,7 +157,7 @@ export function databaseProcess(databaseUrl, input) {
 }
 
 export function syncSql(rows) {
-  const header = "barcode,name,brand,pack,category,description,image_url,price_yen,available"
+  const header = "barcode,name,brand,pack,category,description,image_url"
   const csv = rows.map((row) => [
     row.barcode,
     row.name,
@@ -173,20 +166,10 @@ export function syncSql(rows) {
     row.category,
     row.description,
     row.imageUrl,
-    row.priceYen,
-    row.available,
   ].map(csvCell).join(",")).join("\n")
 
   return `\\set QUIET 1
 begin;
-
-do $$
-begin
-  if not exists (select 1 from public.stores where id = '${STORE_ID}') then
-    raise exception 'Required store ${STORE_ID} does not exist';
-  end if;
-end
-$$;
 
 create temp table sundrug_sync_stage (
   barcode text primary key,
@@ -195,12 +178,10 @@ create temp table sundrug_sync_stage (
   pack text not null,
   category text not null,
   description text not null,
-  image_url text not null,
-  price_yen integer not null,
-  available boolean not null
+  image_url text not null
 ) on commit drop;
 
-copy sundrug_sync_stage (barcode, name, brand, pack, category, description, image_url, price_yen, available)
+copy sundrug_sync_stage (barcode, name, brand, pack, category, description, image_url)
 from stdin with (format csv, header true);
 ${header}
 ${csv}
@@ -239,30 +220,6 @@ where not exists (
   select 1 from public.products as product where (product.barcode = stage.barcode or public.catalog_gtin(product.barcode) = public.catalog_gtin(stage.barcode))
 ) on conflict do nothing;
 
-with inserted as (
-  insert into public.prices (product_id, store_id, price_yen, source, note, collected_at)
-  select product.id, '${STORE_ID}', stage.price_yen, 'crawler', 'Sandrug Online Store sync', now()
-  from sundrug_sync_stage as stage
-  join public.products as product on product.id = public.resolve_catalog_product_id(stage.barcode)
-  where stage.available
-    and not exists (
-      select 1
-      from public.prices as recent
-      where recent.product_id = product.id
-        and recent.store_id = '${STORE_ID}'
-        and recent.source = 'crawler'
-        and recent.price_yen = stage.price_yen
-        and recent.collected_at >= now() - interval '20 hours'
-    )
-  returning 1
-)
-select
-  (select count(*) from sundrug_sync_stage) as catalog_rows,
-  (select count(*) from sundrug_sync_stage where available) as available_rows,
-  (select count(*) from inserted) as price_snapshots_added;
-
-select public.enqueue_price_alert_deliveries() as alerts_queued;
-
 commit;
 `
 }
@@ -277,10 +234,9 @@ async function main() {
   }
   const products = await fetchCatalog()
   const { rows, rejectedVariants } = buildRows(products)
-  const availableRows = rows.filter((row) => row.available).length
 
-  console.log(`Normalized ${rows.length.toLocaleString("en-US")} variants (${availableRows.toLocaleString("en-US")} available)`)
-  console.log(`Rejected ${rejectedVariants.toLocaleString("en-US")} variants with missing names/JANs or invalid prices`)
+  console.log(`Normalized ${rows.length.toLocaleString("en-US")} variants`)
+  console.log(`Rejected ${rejectedVariants.toLocaleString("en-US")} variants with missing names/JANs`)
   if (rows.length < MINIMUM_CATALOG_SIZE) {
     throw new Error(`Catalog safety check failed: expected at least ${MINIMUM_CATALOG_SIZE.toLocaleString("en-US")} rows`)
   }

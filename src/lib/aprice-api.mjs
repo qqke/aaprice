@@ -1,3 +1,4 @@
+import { isOnlineStore } from "./products.mjs"
 import { barcodeForms, catalogGtin } from "./gtin.mjs"
 import { logDiagnostic } from "./logger.mjs"
 import { authRedirectUrl } from "./paths.mjs"
@@ -751,7 +752,7 @@ export function offersFromPriceRows(rows = []) {
     const store = row?.stores || {}
     const storeId = String(row?.store_id || store.id || "")
     const price = Number(row?.price_yen)
-    if (!storeId || !Number.isFinite(price) || price <= 0) continue
+    if (!storeId || row.source === "crawler" || isOnlineStore({ id: storeId, name: store.name }) || !Number.isFinite(price) || price <= 0) continue
     const parsedTime = row.collected_at ? Date.parse(row.collected_at) : 0
     const time = Number.isFinite(parsedTime) ? parsedTime : 0
     const prev = latestByStore.get(storeId)
