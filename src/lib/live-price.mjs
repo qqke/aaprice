@@ -1,3 +1,4 @@
+import { loadScanImage } from "./barcode-scanner.mjs"
 import { validShelfPrice } from "./admin-shelf-scan.mjs"
 
 // Each observation comes from a distinct camera frame with the same decoded JAN.
@@ -13,12 +14,14 @@ export function decidePrice(readings, previous) {
   return { price, candidates, priceMessage, previous }
 }
 
-export function sharpness(source) {
+export function sharpness(source, barcode) {
   const small = document.createElement("canvas")
   small.width = 240
-  small.height = Math.max(2, Math.round(source.height * 240 / source.width))
+  // Weight the printed amounts instead of sharp stripes on the barcode.
+  const height = barcode ? Math.max(source.height * .45, source.height * barcode.y - source.width * barcode.width * .1) : source.height
+  small.height = Math.max(2, Math.round(height * 240 / source.width))
   const ctx = small.getContext("2d")
-  ctx.drawImage(source, 0, 0, small.width, small.height)
+  ctx.drawImage(source, 0, 0, source.width, height, 0, 0, small.width, small.height)
   const pixels = ctx.getImageData(0, 0, small.width, small.height).data
   let score = 0
   const stride = small.width * 4
@@ -41,4 +44,49 @@ export async function readBurst(frames, read, previous) {
     if (decidePrice(readings, previous).price) break
   }
   return { ...decidePrice(readings, previous), readings }
+}
+
+// Read JAN only inside the guide, but keep context from the same
+// exposure. A centred JAN can otherwise cut off the large net amount.
+export function captureBounds(guide, videoHeight, videoWidth) {
+  const top = Math.min(guide.y, Math.round(guide.width * .48))
+  const bottom = Math.min(videoHeight - guide.y - guide.height, Math.round(guide.width * .25))
+  // Promotional cards often print the large amount to the left of JAN.
+  const left = Math.min(guide.x, Math.round(guide.width * .34))
+  const right = Math.min(videoWidth - guide.x - guide.width, Math.round(guide.width * .08))
+  return { x: guide.x - left, y: guide.y - top, width: guide.width + left + right,
+    height: guide.height + top + bottom, top, left }
+}
+
+export function locateInPhoto(barcode, bounds, guide) {
+  if (!barcode) return
+  return { ...barcode, guide: {
+    x: bounds.left / bounds.width, y: bounds.top / bounds.height,
+    width: guide.width / bounds.width, height: guide.height / bounds.height,
+  }, x: (bounds.left + barcode.x * guide.width) / bounds.width,
+    width: barcode.width * guide.width / bounds.width, y: (bounds.top + barcode.y * guide.height) / bounds.height }
+}
+
+// Only keep compressed snapshots while another label is using the OCR worker.
+export async function packBurst(frames) {
+  frames.sort((a,b) => b.score - a.score)
+  for (const frame of frames.splice(3)) frame.image.width = frame.image.height = 0
+  await Promise.allSettled(frames.map(async frame => {
+    const image = frame.image
+    try {
+      frame.blob = await new Promise(resolve => image.toBlob(resolve, "image/jpeg", .96))
+    } finally {
+      if (frame.blob) {
+        image.width = image.height = 0
+        frame.image = null
+      }
+    }
+  }))
+}
+
+export async function readSnapshot(frame, read) {
+  if (frame.image) return read(frame.image)
+  const image = await loadScanImage(frame.blob)
+  try { return await read(image) }
+  finally { image.width = image.height = 0 }
 }

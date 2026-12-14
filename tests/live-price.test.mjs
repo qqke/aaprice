@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { decidePrice, readBurst } from "../src/lib/live-price.mjs"
+import { captureBounds, decidePrice, locateInPhoto, packBurst, readBurst, readSnapshot } from "../src/lib/live-price.mjs"
 
 import { shelfLabelLimits } from "../src/lib/shelf-barcodes.mjs"
 
@@ -35,4 +35,39 @@ test("price crops stop between side-by-side labels and ignore other shelves", ()
   const below = { left: 560, right: 660, top: 300, bottom: 320 }
   assert.deepEqual(shelfLabelLimits([anchor, left, right, below], anchor, 1000), [.325, .6])
   assert.deepEqual(shelfLabelLimits([anchor, below], anchor, 1000), [0, 1])
+})
+
+test("a centered JAN retains the amounts above and left without shifting its anchor", () => {
+  const guide = { x: 300, y: 500, width: 400, height: 320 }
+  const bounds = captureBounds(guide, 1200, 1000)
+  const anchor = locateInPhoto({ x: .25, y: .5, width: .5 }, bounds, guide)
+  assert.equal(bounds.x + anchor.x * bounds.width, 400)
+  assert.equal(bounds.y + anchor.y * bounds.height, 660)
+  assert.equal(anchor.width * bounds.width, 200)
+  assert.ok(bounds.y <= 660 - 1.48 * 200)
+  assert.ok(bounds.x <= 500 - 1.62 * 200)
+  assert.equal(anchor.guide.width * bounds.width, guide.width)
+  assert.equal(locateInPhoto(undefined, bounds, guide), undefined)
+})
+
+test("photo context clips to sensor edges", () => {
+  const guide = { x: 3, y: 1, width: 400, height: 320 }
+  assert.deepEqual(captureBounds(guide, 328, 405), { x: 0, y: 0, width: 405, height: 328, left: 3, top: 1 })
+})
+
+test("queued photos retain the best three distinct exposures and free canvas memory", async () => {
+  const frames = [1,4,2,3].map(score => ({ time: score, score, image: {
+    width: 600, height: 400, toBlob(done) { done({ score }) },
+  } }))
+  const images = frames.map(f => f.image)
+  await packBurst(frames)
+  assert.deepEqual(frames.map(f => f.blob.score), [4,3,2])
+  assert.ok(images.every(i => !i.width && !i.height))
+})
+
+test("a failed JPEG encode still leaves that frame available to OCR", async () => {
+  const image = { width: 40, height: 32, toBlob(done) { done(null) } }
+  const frames = [{ image, score: 2 }]
+  await packBurst(frames)
+  assert.equal(await readSnapshot(frames[0], source => source.width), 40)
 })

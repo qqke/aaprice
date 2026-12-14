@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { cameraErrorMessage, getBarcodeCrop } from "@/lib/barcode-scanner.mjs"
+import { captureBounds, locateInPhoto } from "@/lib/live-price.mjs"
 import { createShelfReader } from "@/lib/admin-shelf-scan.mjs"
 
 export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
@@ -20,6 +21,8 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
   useEffect(() => {
     const video = videoRef.current
     const canvas = document.createElement("canvas")
+    const photo = document.createElement("canvas")
+    const photoCtx = photo.getContext("2d", { alpha: false })
     const startedAt = performance.now()
     let count = 0
     function updatePace() {
@@ -54,7 +57,12 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
         stream.getVideoTracks()[0]?.addEventListener("ended", onExit, { once: true })
         video.srcObject = stream
         await video.play()
-        if (stream.getVideoTracks()[0]?.getCapabilities?.().torch) setTorch(false)
+        const track = stream.getVideoTracks()[0]
+        const caps = track?.getCapabilities?.()
+        if (caps?.torch) setTorch(false)
+        if (caps?.focusMode?.includes("continuous")) {
+          try { await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }) } catch {}
+        }
         if (stopped) return
         const read = await createShelfReader({ live: true })
         const ctx = canvas.getContext("2d", { willReadFrequently: true })
@@ -62,7 +70,7 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
           if (stopped) return
           if (pause.current) { timer = setTimeout(tick, 120); return }
           const started = performance.now()
-          let interval = 320
+          let interval = 145
           try {
             const crop = getBarcodeCrop(video.videoWidth, video.videoHeight,
               video.getBoundingClientRect(), guideRef.current.getBoundingClientRect())
@@ -72,24 +80,32 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
               const height = Math.max(1, Math.round(crop.height * scale))
               if (canvas.width !== width) canvas.width = width
               if (canvas.height !== height) canvas.height = height
-              ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height)
+              const bounds = captureBounds(crop, video.videoHeight, video.videoWidth)
+              const photoHeight = Math.round(bounds.height * scale)
+              const photoWidth = Math.round(bounds.width * scale)
+              if (photo.width !== photoWidth) photo.width = photoWidth
+              if (photo.height !== photoHeight) photo.height = photoHeight
               const frameTime = video.currentTime
-              const { code, message, barcode } = await read(canvas)
+              photoCtx.drawImage(video, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, photoWidth, photoHeight)
+              ctx.drawImage(photo, Math.round(bounds.left * scale), Math.round(bounds.top * scale), width, height, 0, 0, width, height)
+              const { code, message, barcode: anchor } = await read(canvas)
+              const barcode = locateInPhoto(anchor, bounds, crop)
+              const source = barcode ? photo : canvas
               if (stopped) return
               if (pause.current) { timer = setTimeout(tick, 120); return }
               if (!code) {
-                if (lastCode) interval = 95
+                if (lastCode) interval = 55
                 lastCode = ""
                 setMessage(message)
               } else if (lastCode !== code) {
-                interval = 95
-                const result = callbacks.current.onCapture(code, canvas, barcode, frameTime)
+                interval = 55
+                const result = callbacks.current.onCapture(code, source, barcode, frameTime)
                 if (result.accepted) lastCode = code
                 if (result.added) { count++; updatePace() }
                 setMessage(result.message)
               } else {
-                const feedback = callbacks.current.onSample(code, canvas, barcode, frameTime)
-                if (feedback) { interval = feedback.done ? 320 : 95; setMessage(feedback.message) }
+                const feedback = callbacks.current.onSample(code, source, barcode, frameTime)
+                if (feedback) { interval = feedback.done ? 145 : 55; setMessage(feedback.message) }
               }
             }
           } catch {
@@ -115,7 +131,7 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
       <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 size-full object-cover" aria-label="连续扫描相机" />
       <div ref={guideRef} style={{ width: wide ? "88%" : "68%", aspectRatio: wide ? "1" : "1.23", maxHeight: wide ? "86%" : "68%" }}
         className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-xl border-2 border-white/90 shadow-[0_0_0_999px_#0007]" />
-      <span className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white">只放一张价签 · 两行价格和条码都入框</span>
+      <span className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white">对准一张价签 · 条码靠下，价格在上</span>
     </div>
     <section aria-label="本轮最近扫描" className="shrink-0">
       <div className="flex items-center justify-between text-xs text-white/75">
@@ -128,7 +144,7 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
           <span className="truncate font-mono"><span className="text-white/70">{row.code.slice(0,-4)}</span><strong>{row.code.slice(-4)}</strong></span>
           {row.price ? <strong className="shrink-0 text-lg text-teal-200">✓ ¥{Number(row.price).toLocaleString("ja-JP")}</strong>
             : row.priceMessage ? <span className="shrink-0 text-amber-300">待复核</span>
-            : <span className="shrink-0 text-white/80">识价中…</span>}
+            : <span className="shrink-0 text-white/80">后台识价中…</span>}
         </li>)}
       </ol>
     </section>

@@ -73,6 +73,21 @@ export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, b
       if (adjacent && evidence) evidence.layout = "stacked"
       return adjacent
     }
+    // Extra pixels outside the guide are only safe for barcode-relative reads.
+    // Keep broader colour-band and general OCR searches inside the user's frame.
+    if (barcode?.guide) {
+      const { guide, x, y, width } = barcode
+      const inner = document.createElement("canvas")
+      inner.width = Math.max(1, Math.round(guide.width * canvas.width))
+      inner.height = Math.max(1, Math.round(guide.height * canvas.height))
+      try {
+        inner.getContext("2d").drawImage(canvas, guide.x * canvas.width, guide.y * canvas.height,
+          inner.width, inner.height, 0, 0, inner.width, inner.height)
+        return await recognizeShelfPrice(worker, inner, { evidence, preferred, barcode: {
+          x: (x - guide.x) / guide.width, y: (y - guide.y) / guide.height, width: width / guide.width,
+        } })
+      } finally { inner.width = inner.height = 0 }
+    }
     const stacked = await readStackedShelfPrice(worker, canvas, barcode)
     if (stacked.price || stacked.ambiguous) {
       if (stacked.price && evidence) evidence.layout = "stacked"
