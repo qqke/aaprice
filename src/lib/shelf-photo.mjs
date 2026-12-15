@@ -1,5 +1,4 @@
 import { printedJanCandidates, matchesPrintedBars } from "./printed-jan.mjs"
-import { readBlackShelfPrice, readAdjacentShelfPrice, readPriceAboveBarcode } from "./shelf-stacked-price.mjs"
 import { recognizeShelfPrice } from "./admin-shelf-ocr.mjs"
 import { makeShelfPriceImage } from "./admin-shelf-scan.mjs"
 import { logDiagnostic } from "./logger.mjs"
@@ -76,57 +75,51 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
   if (!source?.width || !source?.height) return { entries: [], ocrFailed: false, unreadRegions: 0 }
   const boxes = findPhotoBarcodes(source)
   const entries = []
-  const frame = makeShelfPriceImage(source)
+  const frame = boxes.length > 1 ? source : makeShelfPriceImage(source)
   let ocrFailed = false
   let workerPromise
   const photoWorker = () => workerPromise ??= getWorker()
   try {
-    for (const [index, box] of boxes.entries()) {
-      onProgress(index + 1, boxes.length)
-      const barcode = { x: box.left / source.width, y: (box.top + box.bottom) / (2 * source.height), width: (box.right - box.left) / source.width }
-      const next = boxes.filter(b => b.left >= box.right && Math.max(b.top, box.top) < Math.min(b.bottom, box.bottom)).map(b => b.left / source.width)
-      const center = (box.left + box.right) / 2
-      const leftLimit = Math.max(0, ...boxes.filter(b => b.right <= box.left).map(b => ((b.left + b.right) / 2 + center) / (2 * source.width)))
-      const rightBoundary = Math.min(1, ...boxes.filter(b => b.left >= box.right).map(b => ((b.left + b.right) / 2 + center) / (2 * source.width)))
+    for (let index = 0; index < Math.max(1, boxes.length); index++) {
+      const box = boxes[index]
+      if (box) onProgress(index + 1, boxes.length)
+      let barcode = box && {
+        x: box.left / source.width,
+        y: (box.top + box.bottom) / (2 * source.height),
+        width: (box.right - box.left) / source.width,
+      }
       let code = "", price = ""
-      try { code = await readPhotoCode(source, box, read, photoWorker) }
-      catch (error) {
-        ocrFailed = true
-        logDiagnostic("shelf-photo", "warn", "photo_code_read_failed", { index, error })
+      if (boxes.length <= 1) {
+        // A worn symbol may be split into several short runs. Give the
+        // decoder a chance before trying OCR on printed JAN digits.
+        const single = await read(source)
+        if (single.multiple) continue
+        code = single.code
+        barcode = single.barcode || barcode
+      }
+      if (!code && box) {
+        try { code = await readPhotoCode(source, box, read, photoWorker) }
+        catch (error) {
+          ocrFailed = true
+          logDiagnostic("shelf-photo", "warn", "photo_code_read_failed", { index, error })
+        }
       }
       try {
-        const worker = await photoWorker()
-        price = await readBlackShelfPrice(worker, source, barcode, leftLimit, rightBoundary) || await readPriceAboveBarcode(worker, source, barcode, leftLimit, rightBoundary)
-        const rightLimit = Math.min(1, ...next)
-        if (!price) price = await readAdjacentShelfPrice(worker, frame, barcode, rightLimit)
-        if (!price && frame.width < source.width) price = await readAdjacentShelfPrice(worker, source, barcode, rightLimit)
+        price = await recognizeShelfPrice(await photoWorker(), frame, {
+          barcode, photoBoxes: boxes.length > 1 ? boxes : undefined,
+        })
       } catch (error) {
         ocrFailed = true
-        logDiagnostic("shelf-photo", "warn", "adjacent_price_read_failed", { index, error })
+        logDiagnostic("shelf-photo", "warn", "label_price_read_failed", { index, error })
       }
       if (code || price) {
         const entry = { code, price }
         entries.push(entry)
-        if (boxes.length > 1) onEntry(entry)
+        onEntry(entry)
       }
     }
-    if (boxes.length <= 1 && (!entries[0]?.code || !entries[0]?.price)) {
-      const single = await read(source)
-      const row = entries[0] || { code: "", price: "" }
-      const conflict = row.code && single.code && row.code !== single.code
-      if (!single.multiple && !conflict) {
-        row.code ||= single.code
-        if (!row.price) {
-          try { row.price = await recognizeShelfPrice(await photoWorker(), frame, { barcode: single.barcode }) }
-          catch (error) {
-            ocrFailed = true
-            logDiagnostic("shelf-photo", "warn", "single_label_price_failed", { error })
-          }
-        }
-        if (!entries.length && (row.code || row.price)) entries.push(row)
-      }
-    }
-    if (boxes.length <= 1 && entries.length) onEntry(entries[0])
     return { entries, ocrFailed, unreadRegions: Math.max(0, boxes.length - entries.length) }
-  } finally { frame.width = frame.height = 0 }
+  } finally {
+    if (frame !== source) frame.width = frame.height = 0
+  }
 }

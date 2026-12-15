@@ -1,7 +1,7 @@
 import { rotateScanImage } from "./barcode-scanner.mjs"
 import { decodeEanFromCanvas } from "./ean-decoder.mjs"
 import { findPhotoBarcodes } from "./shelf-barcodes.mjs"
-import { catalogGtin } from "./gtin.mjs"
+import { catalogGtin, validGtin } from "./gtin.mjs"
 import { logDiagnostic } from "./logger.mjs"
 import { findMatchingGrossAmounts, MAX_SHELF_PRICE_YEN, parseYenToken } from "./tax-price.mjs"
 
@@ -92,6 +92,23 @@ function decodeCanvas(reader, canvas, record) {
   }
 }
 
+// Unsharp mask across vertical bars only. Work on the small decoder copy,
+// never on the colour frame used for amount detection or review.
+function sharpenBars(canvas) {
+  const ctx = canvas.getContext("2d")
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  const { data } = pixels
+  const row = new Uint8Array(canvas.width)
+  for (let offset = 0; offset < data.length; offset += 4 * row.length) {
+    for (let x = 0; x < row.length; x++) row[x] = data[offset + 4 * x + 1]
+    for (let x = 3; x < row.length - 3; x++) {
+      const i = offset + 4 * x
+      data[i] = data[i+1] = data[i+2] = 2 * row[x] - (row[x-3] + row[x+3]) / 2
+    }
+  }
+  ctx.putImageData(pixels, 0, 0)
+}
+
 export async function createShelfReader({ live = false } = {}) {
   let detector
   try {
@@ -153,21 +170,29 @@ export async function createShelfReader({ live = false } = {}) {
     }
     if (!readers) return withBarcodeLocation(values, locations)
 
-    // Tall previews include shelf edges and glare. Give ZXing a smaller
-    // contrast window first, but keep the full frame for price matching.
-    if (live && canvas.height > 640 && typeof document !== "undefined") {
+    // Preserve the original barcode scale. A thin full-width pass
+    // samples more closely spaced rows through a reflective plastic rail.
+    if (canvas.height > 640 && typeof document !== "undefined") {
       center ??= document.createElement("canvas")
-      const width = Math.round(canvas.width * .72)
-      const height = Math.round(canvas.height * .42)
-      if (center.width !== width) center.width = width
-      if (center.height !== height) center.height = height
-      const x = Math.round((canvas.width - width) / 2)
-      const y = Math.round((canvas.height - height) / 2)
-      center.getContext("2d", { willReadFrequently: true }).drawImage(canvas, -x, -y)
-      const code = decodeCanvas(readers.linear, center, (value, x0, x1, y0, y1) =>
-        record(value, x0 + x, x1 + x, y0 + y, y1 + y))
-      const anchor = locations.get(productCode(code))
-      if (anchor && readableEan(code, anchor.width * canvas.width)) return withBarcodeLocation([code], locations)
+      for (const [w, h] of live ? [[.72, .42], [1, .09]] : [[1, .25]]) {
+        const width = Math.round(canvas.width * w)
+        const height = Math.round(canvas.height * h)
+        if (center.width !== width) center.width = width
+        if (center.height !== height) center.height = height
+        const x = Math.round((canvas.width - width) / 2)
+        const y = Math.round((canvas.height - height) / 2)
+        center.getContext("2d", { willReadFrequently: true }).drawImage(canvas, -x, -y)
+        const readBand = () => decodeCanvas(readers.linear, center, (value, x0, x1, y0, y1) =>
+          record(value, x0 + x, x1 + x, y0 + y, y1 + y))
+        let code = readBand()
+        if (!code && live && w === 1) {
+          sharpenBars(center)
+          code = readBand()
+          if (!validGtin(code)) continue
+        }
+        const anchor = locations.get(productCode(code))
+        if (anchor && readableEan(code, anchor.width * canvas.width)) return withBarcodeLocation([code], locations)
+      }
     }
     const linear = decodeCanvas(readers.linear, canvas, record)
     values.push(decodeCanvas(readers.qr, canvas))

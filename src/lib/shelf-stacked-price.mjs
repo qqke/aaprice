@@ -1,5 +1,5 @@
-import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
-import { findMatchingGrossAmounts, parseYenToken } from "./tax-price.mjs"
+import { amountPairs, findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
+import { findMatchingGrossAmounts, isTaxPair, parseYenToken } from "./tax-price.mjs"
 
 // Printed red base price with a smaller black tax-inclusive line underneath.
 // Regions are expressed in the frame passed to OCR, not in screen coordinates.
@@ -90,6 +90,52 @@ export function pricePairAboveBarcode(baseText, grossText) {
   return matches.size === 1 ? String([...matches][0]) : ""
 }
 
+// Search the label, not the merchandise below the barcode. Keep the
+// original pixel grid for digit grouping, especially on narrow strokes.
+export async function readLabelPair(worker, source, barcode, leftLimit = 0, rightLimit = 1) {
+  if (!barcode?.width) return ""
+  const span = barcode.width * source.width
+  const center = (barcode.x + barcode.width / 2) * source.width
+  const bottom = Math.round(barcode.y * source.height)
+  const top = Math.max(0, Math.round(bottom - 1.75 * span))
+  const left = Math.max(Math.ceil(leftLimit * source.width), Math.round(center - 1.3 * span))
+  const right = Math.min(Math.floor(rightLimit * source.width), Math.round(center + 1.3 * span))
+  if (span < 60 || bottom - top < 50 || right - left < span * .8) return ""
+  const region = document.createElement("canvas")
+  region.width = right - left
+  region.height = bottom - top
+  const reads = new Map()
+  async function amount(line) {
+    if (reads.has(line)) return reads.get(line)
+    const digits = makeAmountLineImage(region, line)
+    try {
+      const { data } = await worker.recognize(digits, { tessedit_pageseg_mode: "7" })
+      const text = data.text.trim().replace(/[.,]$/, "")
+      const value = data.confidence >= 65 && /^(?:\d{2,6}|\d{1,3}[,. ]\d{3})$/.test(text)
+        ? parseYenToken(text.replace(" ", "")) : 0
+      reads.set(line, value)
+      return value
+    } finally { digits.width = digits.height = 0 }
+  }
+  try {
+    region.getContext("2d").drawImage(source, -left, -top)
+    const lines = findShelfAmountLines(region, { paired: true })
+      .filter(line => line.y + line.height < region.height - span * .1)
+    const pairs = amountPairs(lines, span)
+    // An ambiguous label must not fall through to a looser whole-image guess.
+    if (pairs.length > 2) return null
+    const matches = new Set()
+    for (const [large, small] of pairs) {
+      const net = await amount(large)
+      if (!net) continue
+      const gross = await amount(small)
+      if (isTaxPair(net, gross)) matches.add(gross)
+    }
+    if (matches.size > 1) return null
+    return matches.size ? String([...matches][0]) : ""
+  } finally { region.width = region.height = 0 }
+}
+
 // In multi-label photos the printed JAN is at the bottom, below BOTH prices.
 // Bound the crop by its own barcode and neighbouring labels before reading.
 export async function readPriceAboveBarcode(worker, source, barcode, leftLimit = 0, rightLimit = 1) {
@@ -105,26 +151,20 @@ export async function readPriceAboveBarcode(worker, source, barcode, leftLimit =
   if (!region) return ""
   try {
     const { out } = region
-    const whole = await worker.recognize(out, { tessedit_pageseg_mode: "11" })
-    const values = [...new Set(numericTokens(whole.data.text).filter(value => value >= 100))]
-    if (values.length === 2) {
-      const [net, gross] = values.sort((a, b) => a - b)
-      const price = printedGross(String(net), String(gross))
-      if (price) return price
-    }
     const upper = crop(out, 0, out.height * .24, out.width, out.height * .49, 1.5)
     const lower = crop(out, 0, out.height * .7, out.width, out.height * .3, 1.5)
     try {
       if (!upper || !lower) return ""
       const base = await worker.recognize(upper.out, { tessedit_pageseg_mode: "11" })
       const gross = await worker.recognize(lower.out, { tessedit_pageseg_mode: "11" })
-      const paired = pricePairAboveBarcode(base.data.text, gross.data.text + "\n" + whole.data.text)
+      if (gross.data.confidence < 55 || !numericTokens(gross.data.text).length) return ""
+      const paired = base.data.confidence >= 55 && pricePairAboveBarcode(base.data.text, gross.data.text)
       if (paired) return paired
       for (const line of findShelfAmountLines(upper.out).slice(0, 3)) {
         const digits = makeAmountLineImage(upper.out, line)
         try {
           const read = await worker.recognize(digits, { tessedit_pageseg_mode: "7" })
-          const result = pricePairAboveBarcode(read.data.text, gross.data.text + "\n" + whole.data.text)
+          const result = read.data.confidence >= 55 && pricePairAboveBarcode(read.data.text, gross.data.text)
           if (result) return result
         } finally { digits.width = digits.height = 0 }
       }
@@ -147,7 +187,7 @@ export async function readSideBySideShelfPrice(worker, source, barcode) {
   if (!region) return ""
   try {
     const { data } = await worker.recognize(region.out, { tessedit_pageseg_mode: "11" })
-    const whole = adjacentGrossFromText(data.text)
+    const whole = data.confidence >= 65 && adjacentGrossFromText(data.text)
     if (whole) return whole
     const amounts = []
     for (const line of findShelfAmountLines(region.out)) {

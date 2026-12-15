@@ -1,5 +1,5 @@
 import { findPhotoBarcodes, shelfLabelLimits } from "./shelf-barcodes.mjs"
-import { readAdjacentShelfPrice, readBlackShelfPrice, readPriceAboveBarcode, readSideBySideShelfPrice, readStackedShelfPrice } from "./shelf-stacked-price.mjs"
+import { readLabelPair, readAdjacentShelfPrice, readBlackShelfPrice, readPriceAboveBarcode, readSideBySideShelfPrice, readStackedShelfPrice } from "./shelf-stacked-price.mjs"
 import { preferredShelfPrice } from "./admin-shelf-scan.mjs"
 import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
 import { appPath } from "./paths.mjs"
@@ -40,12 +40,30 @@ export async function createShelfPriceWorker() {
   }
 }
 
-export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, barcode, evidence, preferred } = {}) {
+// One shared budget per label, including guide crops and layout fallbacks.
+// A difficult frame must not monopolise the serial camera queue.
+export async function recognizeShelfPrice(worker, canvas, options = {}) {
   if (!worker || !canvas?.width || !canvas?.height) return ""
+  const exhausted = Symbol("price OCR budget")
+  let remaining = 8
+  const limited = {
+    recognize(...args) {
+      if (remaining-- === 0) throw exhausted
+      return worker.recognize(...args)
+    },
+  }
+  try { return await readPrice(limited, canvas, options) }
+  catch (error) {
+    if (error === exhausted) return ""
+    throw error
+  }
+}
+
+async function readPrice(worker, canvas, { priceOnly = false, barcode, evidence, preferred, photoBoxes }) {
   if (!priceOnly) {
     // A decoder may return only one JAN even when several tags are visible.
     // Never fall back to a whole-frame price in that case.
-    const boxes = !barcode || barcode.width < .4 ? findPhotoBarcodes(canvas) : []
+    const boxes = photoBoxes ?? findPhotoBarcodes(canvas)
     const anchor = barcode && boxes.find(box => {
       const x = (barcode.x + barcode.width / 2) * canvas.width
       const y = barcode.y * canvas.height
@@ -57,8 +75,16 @@ export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, b
       y: (box.top+box.bottom)/(2*canvas.height) }
     const [left, right] = shelfLabelLimits(boxes, box, canvas.width)
     const anchorPrice = detected || barcode
+    const pair = await readLabelPair(worker, canvas, barcode || detected, left, right)
+    if (pair === null) return ""
+    if (pair) {
+      if (evidence) evidence.layout = "paired"
+      return pair
+    }
+    const sameBox = detected && barcode && Math.abs(detected.width - barcode.width) < .01 &&
+      Math.abs(detected.x - barcode.x) < .01 && Math.abs(detected.y - barcode.y) < .01
     const black = await readBlackShelfPrice(worker, canvas, anchorPrice, left, right) ||
-      (detected && barcode ? await readBlackShelfPrice(worker, canvas, barcode, left, right) : "")
+      (detected && barcode && !sameBox ? await readBlackShelfPrice(worker, canvas, barcode, left, right) : "")
     if (black) {
       if (evidence) evidence.layout = "black"
       return black
@@ -83,7 +109,7 @@ export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, b
       try {
         inner.getContext("2d").drawImage(canvas, guide.x * canvas.width, guide.y * canvas.height,
           inner.width, inner.height, 0, 0, inner.width, inner.height)
-        return await recognizeShelfPrice(worker, inner, { evidence, preferred, barcode: {
+        return await readPrice(worker, inner, { evidence, preferred, barcode: {
           x: (x - guide.x) / guide.width, y: (y - guide.y) / guide.height, width: width / guide.width,
         } })
       } finally { inner.width = inner.height = 0 }
@@ -115,9 +141,9 @@ export async function recognizeShelfPrice(worker, canvas, { priceOnly = false, b
 async function readGeneralPrice(worker, canvas, priceOnly) {
   const left = Math.floor(canvas.width / 2)
   const right = await worker.recognize(canvas, { rectangle: { left, top: 0, width: canvas.width - left, height: canvas.height } })
+  // Never combine arbitrary numbers from a full OCR transcript: JAN fragments
+  // and product dimensions can coincidentally match a tax rate.
   const pair = text => preferredShelfPrice(text, { requireTaxEvidence: true })
-  const fast = pair(right.data.text)
-  if (fast) return fast
 
   // A simple single-price label usually needs only two reads, even on a slow phone.
   const onlyRight = right.data.text.trim()
@@ -125,8 +151,6 @@ async function readGeneralPrice(worker, canvas, priceOnly) {
   if (right.data.confidence >= 80 && /^(?:\d{1,6}|\d{1,3},\d{3})$/.test(onlyRight)) {
     full = await worker.recognize(canvas)
     if (full.data.confidence >= 80 && full.data.text.trim() === onlyRight) return preferredShelfPrice(onlyRight)
-    const fullPair = pair(full.data.text)
-    if (fullPair) return fullPair
   }
 
   const amounts = []
@@ -144,7 +168,7 @@ async function readGeneralPrice(worker, canvas, priceOnly) {
         const gapX = Math.max(line.x - other.line.x - other.line.width, other.line.x - line.x - line.width)
         const gapY = Math.max(line.y - other.line.y - other.line.height, other.line.y - line.y - line.height)
         const height = Math.max(line.height, other.line.height)
-        if (gapX <= height && gapY <= 2 * height && Math.max(data.confidence, other.confidence) >= 60) {
+        if (gapX <= height && gapY <= 2 * height && Math.min(data.confidence, other.confidence) >= 60) {
           const gross = pair(other.value + "\n" + value)
           if (gross) return gross
         }
@@ -153,8 +177,6 @@ async function readGeneralPrice(worker, canvas, priceOnly) {
     } finally { crop.width = crop.height = 0 }
   }
   const { data } = full || await worker.recognize(canvas)
-  const gross = pair(data.text)
-  if (gross) return gross
 
   // Try the smaller line below the prominent amount before trusting a single number.
   const anchor = amounts[0]
@@ -168,7 +190,8 @@ async function readGeneralPrice(worker, canvas, priceOnly) {
       const below = makeAmountLineImage(canvas, { x, y, width, height })
       try {
         const result = await worker.recognize(below, { tessedit_pageseg_mode: "7" })
-        const paired = pair(anchor.value + "\n" + result.data.text)
+        const paired = anchor.confidence >= 60 && result.data.confidence >= 60 &&
+          /^\d{1,3}(?:,?\d{3})?$/.test(result.data.text.trim()) && pair(anchor.value + "\n" + result.data.text)
         if (paired) return paired
       } finally { below.width = below.height = 0 }
     }

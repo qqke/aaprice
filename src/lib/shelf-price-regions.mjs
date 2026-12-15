@@ -1,6 +1,6 @@
 // Locate groups of similarly sized, aligned ink shapes on a small working image.
 // OCR only receives the corresponding crops from the original resolution.
-export function findShelfAmountLines(source) {
+export function findShelfAmountLines(source, { paired = false } = {}) {
   if (!source?.width || !source?.height) return []
   const small = document.createElement("canvas")
   const scale = Math.min(1, 960 / Math.max(source.width, source.height), Math.sqrt(520000 / (source.width * source.height)))
@@ -98,8 +98,10 @@ export function findShelfAmountLines(source) {
 
   for (const anchor of shapes.slice(0, 96)) {
     if (used.has(anchor)) continue
-    const minH = anchor.height * 0.68, maxH = anchor.height * 1.25
-    const maxY = anchor.height * 0.55, spanX = 7 * anchor.height
+    // The plastic rail beside a price can look like a tall leading 1.
+    // Ignore mismatched heights when looking for separate large/small groups.
+    const minH = anchor.height * (paired ? .86 : .68), maxH = anchor.height * (paired ? 1.16 : 1.25)
+    const maxY = anchor.height * (paired ? .22 : .55), spanX = 7 * anchor.height
     const minLeft = anchor.left - spanX, maxLeft = anchor.left + spanX
     let group = []
     for (let i = lowerBoundLeft(minLeft); i < byLeft.length && byLeft[i].left <= maxLeft; i++) {
@@ -131,7 +133,7 @@ export function findShelfAmountLines(source) {
     const score = Math.sqrt(anchor.height) * regular / group.length * Math.min(regular, 4)
     lines.push({ x: left / scale, y: top / scale, width: (right - left) / scale, height: (bottom + 1 - top) / scale, score })
   }
-  return lines.sort((a, b) => b.score - a.score).slice(0, 4)
+  return paired ? lines : lines.sort((a, b) => b.score - a.score).slice(0, 4)
 }
 
 export function makeAmountLineImage(source, line) {
@@ -143,4 +145,25 @@ export function makeAmountLineImage(source, line) {
   ctx.fillStyle = "white"; ctx.fillRect(0, 0, crop.width, crop.height)
   ctx.drawImage(source, line.x, line.y, line.width, line.height, 10, 10, width, height)
   return crop
+}
+
+// Match digit groups by their shape and relationship, before asking OCR for
+// any numbers. Shelf labels often align the bottoms of different-sized prices.
+export function amountPairs(lines, span) {
+  const digits = lines.filter(l => l.width >= l.height && l.width <= 4.8 * l.height &&
+    l.height >= span * .115 && l.height <= span * .75)
+  const pairs = []
+  for (const large of digits) {
+    const h = large.height
+    if (h < span * .18) continue
+    for (const small of digits) {
+      if (large === small || small.height < h * .28 || small.height > h * .88) continue
+      const dx = Math.max(small.x - large.x - large.width, large.x - small.x - small.width)
+      const dy = small.y - large.y - h
+      const beside = dx >= 0 && dx <= h * 1.35 && Math.abs(dy + small.height) <= h * .26
+      const below = dx <= -.4 * small.width && dy >= 0 && dy <= h * .75
+      if (beside || below) pairs.push([large, small])
+    }
+  }
+  return pairs.sort(([a], [b]) => b.height - a.height)
 }
