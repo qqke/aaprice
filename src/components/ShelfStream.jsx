@@ -3,11 +3,11 @@ import { cameraErrorMessage, getBarcodeCrop } from "@/lib/barcode-scanner.mjs"
 import { captureBounds, locateInPhoto } from "@/lib/live-price.mjs"
 import { createShelfReader } from "@/lib/admin-shelf-scan.mjs"
 
-export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
+export default function ShelfStream({ recent, checking, onCapture, onSample, onStop }) {
   const list = useRef(null)
   const newest = recent[0]?.id
   useEffect(() => { list.current.scrollTop = 0 }, [newest])
-  const [wide, setWide] = useState(false)
+  const [wide, setWide] = useState(true)
   const [pace, setPace] = useState(null)
   const [paused, setPaused] = useState(false)
   const pause = useRef(false)
@@ -29,7 +29,7 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
       if (count) setPace({ count, rate: Math.round(count * 60000 / Math.max(1000, performance.now() - startedAt)) })
     }
     const paceTimer = setInterval(updatePace, 5000)
-    let stream, timer, lastCode = "", stopped = false
+    let stream, timer, lastCode = "", duplicate = false, stopped = false
     function stop(message) {
       if (stopped) return
       stopped = true
@@ -70,7 +70,7 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
           if (stopped) return
           if (pause.current) { timer = setTimeout(tick, 120); return }
           const started = performance.now()
-          let interval = 145
+          let interval = 110
           try {
             const crop = getBarcodeCrop(video.videoWidth, video.videoHeight,
               video.getBoundingClientRect(), guideRef.current.getBoundingClientRect())
@@ -100,12 +100,13 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
               } else if (lastCode !== code) {
                 interval = 55
                 const result = callbacks.current.onCapture(code, source, barcode, frameTime)
+                duplicate = Boolean(result.duplicate)
                 if (result.accepted) lastCode = code
                 if (result.added) { count++; updatePace() }
                 setMessage(result.message)
-              } else {
+              } else if (!duplicate) {
                 const feedback = callbacks.current.onSample(code, source, barcode, frameTime)
-                if (feedback) { interval = feedback.done ? 145 : 55; setMessage(feedback.message) }
+                if (feedback) { interval = feedback.done ? 110 : 55; setMessage(feedback.message) }
               }
             }
           } catch {
@@ -127,36 +128,42 @@ export default function ShelfStream({ recent, onCapture, onSample, onStop }) {
   }, [])
 
   return <div className="capture-camera">
-    <div className="relative aspect-square min-h-[min(65svh,20rem)] max-h-[65svh] overflow-hidden rounded-2xl bg-black sm:aspect-[16/10] sm:min-h-0 sm:max-h-none">
+    <div className="capture-stage">
       <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 size-full object-cover" aria-label="连续扫描相机" />
-      <div ref={guideRef} style={{ width: wide ? "88%" : "68%", aspectRatio: wide ? "1" : "1.23", maxHeight: wide ? "86%" : "68%" }}
-        className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-xl border-2 border-white/90 shadow-[0_0_0_999px_#0007]" />
-      <span className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white">对准一张价签 · 条码靠下，价格在上</span>
+      <div ref={guideRef} className="capture-guide" data-wide={wide} />
+      {(!newest || paused) && <span className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white">{paused ? "已暂停" : "对准一张价签 · 条码和价格都入框"}</span>}
     </div>
-    <section aria-label="本轮最近扫描" className="shrink-0">
-      <div className="flex items-center justify-between text-xs text-white/75">
+    <section aria-label="本轮最近扫描" className="min-w-0 shrink-0">
+      <ol ref={list} aria-live="polite" aria-relevant="additions text" className="capture-history">
+        {!recent.length && <li className="grid h-full place-items-center text-sm text-white/70">扫到条码后，在这里查看含税价</li>}
+        {recent.map((row, i) => {
+          const candidate = row.priceMessage ? row.candidates?.length === 1 && row.candidates[0]
+            : checking?.id === row.id && checking.price
+          const yen = amount => "¥" + Number(amount).toLocaleString("ja-JP")
+          return <li key={row.id} className="capture-item" data-id={row.id}>
+            <span className="font-mono">{i === 0 && <span className="sr-only">最新扫描 </span>}{row.code.slice(0,-4)}<strong>{row.code.slice(-4)}</strong></span>
+            {row.price ? <strong className="text-teal-200">✓ {yen(row.price)}</strong>
+              : row.priceMessage ? <span className="text-amber-300">{candidate && yen(candidate)} 待复核</span>
+              : !row.live || row.priceEdited ? <span className="text-amber-300">待填价</span>
+              : candidate ? <span className="text-amber-200">{yen(candidate)} 核对中</span>
+              : <span className="text-white/75">识价中…</span>}
+          </li>
+        })}
+      </ol>
+      <div className="mt-1 flex items-center justify-between gap-1 px-1 text-xs text-white/70">
         <span>最近扫描 · 含税价</span>
         <span className="tabular-nums">{pace ? pace.count + " 件 · " + pace.rate + " 件/分" : "等待扫码"}</span>
       </div>
-      <ol ref={list} aria-live="polite" aria-relevant="additions text" className="capture-history mt-1 overflow-y-auto overscroll-contain rounded-xl bg-white/5">
-        {!recent.length && <li className="grid h-full place-items-center text-sm text-white/65">扫码后在这里核对条码和价格</li>}
-        {recent.map(row => <li key={row.id} className="flex items-center justify-between gap-2 border-b border-white/10 px-3 text-sm tabular-nums first:bg-white/10">
-          <span className="truncate font-mono"><span className="text-white/70">{row.code.slice(0,-4)}</span><strong>{row.code.slice(-4)}</strong></span>
-          {row.price ? <strong className="shrink-0 text-lg text-teal-200">✓ ¥{Number(row.price).toLocaleString("ja-JP")}</strong>
-            : row.priceMessage ? <span className="shrink-0 text-amber-300">待复核</span>
-            : <span className="shrink-0 text-white/80">后台识价中…</span>}
-        </li>)}
-      </ol>
     </section>
-    <div className="flex flex-wrap items-center gap-2">
-      <button type="button" className="min-h-11 rounded-full bg-white/15 px-4" aria-pressed={wide}
-        onClick={() => setWide(value => !value)}>{wide ? "缩小框" : "放大框"}</button>
-      <button type="button" className="min-h-11 rounded-full bg-white/15 px-5" onClick={() => { pause.current = !paused; setPaused(!paused) }}>{paused ? "继续" : "暂停"}</button>
-      {torch !== null && <button type="button" className="min-h-11 rounded-full bg-white/15 px-4" aria-pressed={torch} onClick={async () => {
+    <p role="status" aria-live="polite">{paused ? "采集已暂停" : message}</p>
+    <div className="capture-controls">
+      <button type="button" aria-pressed={wide} onClick={() => setWide(value => !value)}>{wide ? "缩小框" : "放大框"}</button>
+      <button type="button" onClick={() => { pause.current = !paused; setPaused(!paused) }}>{paused ? "继续" : "暂停"}</button>
+      {torch !== null && <button type="button" aria-pressed={torch} onClick={async () => {
         try { await videoRef.current.srcObject.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: !torch }] }); setTorch(!torch) }
         catch { setMessage("此设备无法控制补光灯") }
-      }}>补光</button>}
+      }}>{torch ? "关灯" : "补光"}</button>}
+      <button type="button" onClick={() => onStop("已停止扫描，可以核对并保存。")}>结束并复核</button>
     </div>
-    <p role="status" className="min-h-11 rounded-xl bg-muted px-3 py-3 text-sm font-medium" aria-live="polite">{paused ? "采集已暂停" : message}</p>
   </div>
 }

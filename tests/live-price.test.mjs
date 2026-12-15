@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { captureBounds, decidePrice, locateInPhoto, packBurst, readBurst, readSnapshot } from "../src/lib/live-price.mjs"
+import { captureBounds, createLiveBurst, decidePrice, locateInPhoto, packBurst, readBurst, readSnapshot } from "../src/lib/live-price.mjs"
 
 import { shelfLabelLimits } from "../src/lib/shelf-barcodes.mjs"
 
@@ -70,4 +70,51 @@ test("a failed JPEG encode still leaves that frame available to OCR", async () =
   const frames = [{ image, score: 2 }]
   await packBurst(frames)
   assert.equal(await readSnapshot(frames[0], source => source.width), 40)
+})
+
+test("the live reader starts with one exposure and finishes on the second match", async () => {
+  const burst = createLiveBurst()
+  const seen = []
+  burst.add({ time: 1, score: 1 })
+  const result = readBurst(burst.stream(), frame => { seen.push(frame.time); return paired })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, [1])
+  assert.equal(burst.add({ time: 1, score: 100 }), false)
+  burst.add({ time: 2, score: 1 })
+  assert.equal((await result).price, "1408")
+  assert.equal(burst.closed, false)
+  burst.finish()
+  assert.equal(burst.add({ time: 3, score: 1 }), false)
+  assert.deepEqual(seen, [1, 2])
+})
+
+test("moving to a new label ends a single-frame job without inventing consensus", async () => {
+  const burst = createLiveBurst()
+  burst.add({ time: 1, score: 1 })
+  const pending = readBurst(burst.stream(), () => paired)
+  burst.finish()
+  const result = await pending
+  assert.equal(result.price, "")
+  assert.deepEqual(result.candidates, ["1408"])
+})
+
+test("a bad initial exposure still gets the two sharpest remaining reads", async () => {
+  const burst = createLiveBurst()
+  for (const [time,score] of [[1,0],[2,1],[3,5],[4,9]]) burst.add({time,score})
+  const seen = []
+  const result = await readBurst(burst.stream(), frame => {
+    seen.push(frame.time)
+    return frame.time === 1 ? { price: "" } : paired
+  })
+  assert.deepEqual(seen, [1,4,3])
+  assert.equal(result.price, "1408")
+})
+
+test("a stalled camera releases its pending read without accepting an isolated amount", async () => {
+  const burst = createLiveBurst(5)
+  burst.add({ time: 1, score: 1 })
+  const result = await readBurst(burst.stream(), () => paired)
+  assert.equal(burst.closed, true)
+  assert.equal(result.price, "")
+  assert.equal(result.readings.length, 1)
 })

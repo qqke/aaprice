@@ -1,5 +1,5 @@
 import { openCaptureDraft } from "@/lib/capture-draft.mjs"
-import { packBurst, readBurst, readSnapshot, sharpness } from "@/lib/live-price.mjs"
+import { createLiveBurst, packBurst, readBurst, readSnapshot, sharpness } from "@/lib/live-price.mjs"
 import { logDiagnostic } from "@/lib/logger.mjs"
 import SaveNotice from "@/components/SaveNotice"
 import { Fragment, useLayoutEffect, useEffect, useMemo, useRef, useState } from "react"
@@ -116,7 +116,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const photoTarget = useRef({})
   const working = useRef(false)
   const [recentIds, setRecentIds] = useState([])
-  const latestLiveId = useRef(null)
+  const [checking, setChecking] = useState(null)
   const burst = useRef(null)
   const layouts = useRef(new Map())
   const [cursor, setCursor] = useState(0)
@@ -125,6 +125,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     if (!visible) {
       locationAttempt.current++
       setLocating(false)
+      burst.current?.finish()
       setStreaming(false)
       setWaitingForStore(false)
     }
@@ -175,6 +176,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     active.current = true
     return () => {
       active.current = false
+      burst.current?.finish()
       workerRef.current?.then((worker) => worker.terminate()).catch(() => {})
       workerRef.current = null
     }
@@ -246,7 +248,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     locationAttempt.current++
     setLocating(false)
     manualStore.current = true
-    latestLiveId.current = null
+    setChecking(null)
     setRecentIds([])
     burst.current?.finish()
     setCameraStatus("")
@@ -313,7 +315,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
 
   function captureLive(code, image, barcode, frameTime) {
     const jobs = liveJobs.current
-    if (burst.current?.row.code === code) {
+    if (burst.current && !burst.current.closed && burst.current.row.code === code) {
       const feedback = sampleLive(code, image, barcode, frameTime)
       return { accepted: true, message: feedback?.message || "请保持平稳" }
     }
@@ -327,34 +329,42 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       item.code === code && quoteKey(item) === key && !(item.candidates?.length > 1))
     const row = retry || next
     if (retry) updateRow(row.id, { priceMessage: "" })
-    else if (!appendScan(row)) return { accepted: true, message: "此条码已在列表中。" }
-    latestLiveId.current = row.id
+    else if (!appendScan(row)) {
+      const existing = rows.current.find(item => quoteKey(item) === key)
+      if (existing) setRecentIds(ids => [existing.id, ...ids.filter(id => id !== existing.id)].slice(0, 10))
+      return { accepted: true, duplicate: true, message: "已在清单中，未重复添加" }
+    }
     setRecentIds(ids => [row.id, ...ids.filter(id => id !== row.id)].slice(0, 10))
-    const frames = []
-    const ready = new Promise(resolve => {
-      const finish = () => {
-        clearTimeout(timer)
-        if (burst.current?.row === row) burst.current = null
-        resolve()
-      }
-      const timer = setTimeout(finish, 650)
-      burst.current?.finish()
-      burst.current = { row, frames, finish }
-    })
-    try { sampleLive(code, image, barcode, frameTime) } catch { burst.current?.finish() }
+    burst.current?.finish()
+    const capture = createLiveBurst()
+    capture.row = row
+    burst.current = capture
+    const { frames, ready } = capture
+    try { sampleLive(code, image, barcode, frameTime) } catch { capture.finish() }
+    const immediate = !jobs.count
     jobs.count++
     setBusy("scan")
     const matches = item => item.id === row.id && item.code === code &&
       item.store.id === row.store.id && !item.priceEdited && !item.attempted
+    // The active job owns its canvases until OCR finishes. Compress only
+    // the review photo in parallel, never decode it back for this job.
+    let settled = false
     const prepared = ready.then(async () => {
-      if (!active.current || !frames.length) return
-      await packBurst(frames)
-      const preview = frames[0].blob
+      if (!active.current || !frames.length || settled) return
+      let preview
+      if (immediate) {
+        const best = frames.reduce((a,b) => a.score >= b.score ? a : b)
+        preview = await new Promise(resolve => best.image.toBlob(resolve, "image/jpeg", .91))
+      } else {
+        await packBurst(frames)
+        preview = frames[0].blob
+      }
+      if (settled || !active.current) return
       if (preview) changeRows(items => items.map(item => matches(item) ? { ...item, preview } : item), false)
-      else if (active.current) setDiskError("价签图片暂存失败，请及时核对。")
-    }).catch(() => { if (active.current) setDiskError("价签图片暂存失败，请及时核对。") })
+      else setDiskError("价签图片暂存失败，请及时核对。")
+    }).catch(() => { if (active.current && !settled) setDiskError("价签图片暂存失败，请及时核对。") })
     jobs.tail = jobs.tail.then(async () => {
-      await prepared
+      if (!immediate) await prepared
       if (!active.current || !rows.current.some(matches)) return
       const key = historyKey(row)
       let previous
@@ -364,10 +374,14 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         if (!active.current) return { price: "" }
         const evidence = {}
         const price = await readSnapshot(frame, image => readPrice(image, false, frame.barcode, evidence, preferred))
-        if (evidence.layout) preferred = evidence.layout
+        if (evidence.layout) {
+          preferred = evidence.layout
+          if (active.current && validShelfPrice(price)) setChecking({ id: row.id, price })
+        }
         return { price, layout: evidence.layout }
       }
-      const result = await readBurst(frames, readFrame, previous)
+      const result = await readBurst(immediate ? capture.stream() : frames, readFrame, previous)
+      capture.finish()
       if (!active.current) return
       const { readings, ...decision } = result
       if (retry?.candidates?.length) {
@@ -377,6 +391,8 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
           decision.priceMessage = "补拍与上次读数不一致，请确认含税价"
         }
       }
+      if (decision.price) settled = true
+      else await prepared
       const layout = readings.find(r => r.layout)?.layout
       if (decision.price && layout) layouts.current.set(row.store.id, layout)
       changeRows(items => items.map(item => matches(item)
@@ -384,6 +400,9 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     }).catch(() => {
       if (active.current) changeRows(items => items.map(item => matches(item) ? { ...item, priceMessage: "读取失败，请补拍或手填。" } : item), false)
     }).finally(() => {
+      capture.finish()
+      if (burst.current === capture) burst.current = null
+      if (active.current) setChecking(null)
       for (const frame of frames) {
         if (frame.image) frame.image.width = frame.image.height = 0
         frame.blob = null
@@ -396,13 +415,12 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
 
   function sampleLive(code, image, barcode, frameTime) {
     const capture = burst.current
-    if (!capture) return latestLiveId.current ? { done: true, message: "已拍下，继续扫下一件" } : undefined
+    if (!capture || capture.closed) return { done: true, message: "已拍下，继续扫下一件" }
     if (capture.row.code !== code || capture.row.store.id !== selectedStore?.id) return
     if (capture.frames.some(frame => frame.time === frameTime)) return
     const copy = makeShelfPriceImage(image)
-    capture.frames.push({ time: frameTime, image: copy, barcode, score: sharpness(copy, barcode) })
-    if (capture.frames.length >= 4) {
-      capture.finish()
+    capture.add({ time: frameTime, image: copy, barcode, score: sharpness(copy, barcode) })
+    if (capture.closed) {
       return { done: true, message: "已拍下，继续扫下一件" }
     }
     return { message: "已采集 " + capture.frames.length + " 帧，请稳住…" }
@@ -615,22 +633,36 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   }
 
   if (restoring) return <p role="status">正在恢复本机草稿…</p>
-  return <div className="grid items-start gap-4 xl:grid-cols-[minmax(25rem,1.15fr)_minmax(0,1fr)]">
-    {!recording && <SaveNotice notice={notice} />}
-    <section data-capture={recording || undefined} className="min-w-0 space-y-3 rounded-2xl border bg-card p-3 sm:p-5 xl:sticky xl:top-4">
+  if (recording) {
+    const recent = recentIds.map(id => queue.findLast(row => row.id === id)).filter(Boolean)
+    return <section data-capture="" aria-label="连续录价">
+      <header className="flex min-w-0 items-center justify-between gap-2 px-1 py-1 text-sm">
+        <span className="flex min-w-0 items-center gap-2"><Store className="size-4 shrink-0 text-teal-200" /><span className="truncate">{selectedStore?.name}</span></span>
+        <span className="shrink-0 text-xs tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {queue.filter(r => r.live && !r.price && !r.priceMessage).length} · 待复核 {reviews.length}</span>
+      </header>
       {diskError && <p role="alert">{diskError}</p>}
-      <h2 hidden={recording} className="flex items-center gap-2 text-lg font-semibold"><ScanLine aria-hidden="true" className="size-5 text-primary" />价签快速录价</h2>
-      {recording && <p className="flex items-center gap-2 text-sm"><Store className="size-4 shrink-0 text-primary" />{selectedStore?.name}</p>}
-      <div className={recording ? "hidden" : "grid gap-2 sm:grid-cols-2 xl:grid-cols-1"}>
+      <ShelfStream recent={recent} checking={checking} onCapture={captureLive} onSample={sampleLive} onStop={message => {
+        burst.current?.finish()
+        setStreaming(false)
+        setCameraStatus(message)
+      }} />
+    </section>
+  }
+  return <div className="grid items-start gap-4 xl:grid-cols-[minmax(25rem,1.15fr)_minmax(0,1fr)]">
+    <SaveNotice notice={notice} />
+    <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-3 sm:p-5 xl:sticky xl:top-4">
+      {diskError && <p role="alert">{diskError}</p>}
+      <h2 className="flex items-center gap-2 text-lg font-semibold"><ScanLine aria-hidden="true" className="size-5 text-primary" />价签快速录价</h2>
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1">
         <label className="space-y-1 text-sm font-medium"><span>搜索门店</span>
-          <Input type="search" className="min-h-11 text-base" value={query} disabled={Boolean(busy) || recording} placeholder="店名、城市或地址" maxLength={200} onChange={(event) => {
+          <Input type="search" className="min-h-11 text-base" value={query} disabled={Boolean(busy)} placeholder="店名、城市或地址" maxLength={200} onChange={(event) => {
             locationAttempt.current++
             setLocating(false)
             setQuery(event.target.value)
           }} />
         </label>
         <label className="space-y-1 text-sm font-medium"><span>录价门店</span>
-          <select ref={storeSelect} aria-describedby={waitingForStore ? "shelf-store-hint" : undefined} className="min-h-11 w-full rounded-lg border bg-background px-3 text-base" value={selectedStore?.id || ""} disabled={Boolean(busy) || recording} onChange={(event) => {
+          <select ref={storeSelect} aria-describedby={waitingForStore ? "shelf-store-hint" : undefined} className="min-h-11 w-full rounded-lg border bg-background px-3 text-base" value={selectedStore?.id || ""} disabled={Boolean(busy)} onChange={(event) => {
             locationAttempt.current++
             setLocating(false)
             setStoreStatus("")
@@ -648,32 +680,27 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         <p id="shelf-store-hint" role="status" className="text-sm font-medium">请选择录价门店，选好后会自动打开相机。</p>
         <Button size="sm" variant="ghost" onClick={() => setWaitingForStore(false)}>取消扫描</Button>
       </div>}
-      {!recording && <Button size="sm" variant="outline" disabled={Boolean(busy) || locating} onClick={locateStore}><LocateFixed />{locating ? "正在定位…" : "定位最近门店"}</Button>}
+      <Button size="sm" variant="outline" disabled={Boolean(busy) || locating} onClick={locateStore}><LocateFixed />{locating ? "正在定位…" : "定位最近门店"}</Button>
       {storeSearch.error ? <div className="text-sm" role="status">门店搜索失败：{storeSearch.error} {cachedMatches.length > 0 && "可从已加载的门店中手动选择。"} <Button size="sm" variant="link" onClick={storeSearch.retry}>重试门店搜索</Button></div>
         : storeSearch.busy ? <p className="text-xs text-muted-foreground" role="status">正在查询门店…</p>
         : !stores.length && <p className="text-xs text-muted-foreground">未找到门店，请试试店名、城市或地址。</p>}
       {storeStatus && <p className="text-xs text-muted-foreground" role="status">{storeStatus}</p>}
       <input type="file" accept="image/*" capture="environment" hidden ref={cameraInput} onChange={scanPhoto} />
       <input type="file" accept="image/*" hidden ref={galleryInput} onChange={scanPhoto} />
-      {!recording && <div className="grid grid-cols-2 gap-2 border-t pt-3 sm:grid-cols-3 xl:grid-cols-2">
+      <div className="grid grid-cols-2 gap-2 border-t pt-3 sm:grid-cols-3 xl:grid-cols-2">
         <GlassButton size="lg" pull={false} material="tinted" className="col-span-2 min-h-14 bg-primary text-primary-foreground sm:col-span-1 xl:col-span-2" disabled={Boolean(busy)} onClick={requestScan}><ScanLine />连续扫描</GlassButton>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput)}><Camera />拍价签</Button>
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(galleryInput)}><Image />选照片</Button>
-      </div>}
-      {!recording && cameraStatus && <p role="status" className="text-sm">{cameraStatus}</p>}
-      {!recording && busy === "scan" && liveJobs.current.count > 0 && <p role="status">正在核对剩余价签，请保持页面打开…</p>}
-      {busy === "scan" && !recording && status && <p role="status" className="text-sm text-primary">{status}</p>}
-      {recording && <p className="text-sm tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {queue.filter(r => r.live && !r.price && !r.priceMessage).length} · 待复核 {reviews.length}</p>}
-      {!recording && !busy && review && <ReviewPrice key={review.id} row={review} count={reviews.length}
+      </div>
+      {cameraStatus && <p role="status" className="text-sm">{cameraStatus}</p>}
+      {busy === "scan" && liveJobs.current.count > 0 && <p role="status">正在核对剩余价签，请保持页面打开…</p>}
+      {busy === "scan" && status && <p role="status" className="text-sm text-primary">{status}</p>}
+      {!busy && review && <ReviewPrice key={review.id} row={review} count={reviews.length}
         skip={() => setCursor((cursor + 1) % reviews.length)}
         confirm={price => { editPrice(review.id, price); setCursor(cursor % reviews.length) }} />}
-      {recording && <ShelfStream recent={recentIds.map(id => queue.findLast(row => row.id === id)).filter(Boolean)} onCapture={captureLive} onSample={sampleLive} onStop={(message) => { setStreaming(false); setCameraStatus(message) }} />}
-      {recording && <div className="sticky bottom-0 z-10 -mx-3 border-t bg-card/95 px-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] pt-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0">
-        <button type="button" className="min-h-14 w-full rounded-full bg-white font-semibold text-black" onClick={() => { setStreaming(false); setCameraStatus("已停止扫描，可以核对并保存。") }}>结束并复核</button>
-      </div>}
     </section>
 
-    <section hidden={recording} className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">
+    <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">批量录入 <span className="ml-1 rounded-md bg-muted px-2 py-1 text-xs font-medium tabular-nums">{queue.length} 行</span></h2>
         <Button variant="outline" className="min-h-11" disabled={!canCapture} onClick={() => {
@@ -694,8 +721,8 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       </details>
       {deferredSave && <Button variant="outline" onClick={() => { setDeferredSave(null); setStatus("已取消联网保存，草稿已保留。") }}>取消联网保存</Button>}
       {draftWarning && <p role="status" className="text-sm text-destructive">{draftWarning}</p>}
-      {status && (busy !== "scan" || recording) && <p role="status" className="rounded-lg bg-muted px-3 py-2 text-sm">{status}</p>}
-      {receipt && !recording && <ShelfSaveReceipt key={receipt.time.getTime()} receipt={receipt} />}
+      {status && busy !== "scan" && <p role="status" className="rounded-lg bg-muted px-3 py-2 text-sm">{status}</p>}
+      {receipt && <ShelfSaveReceipt key={receipt.time.getTime()} receipt={receipt} />}
       <table className="w-full table-fixed border-collapse text-left text-sm">
         <thead className="border-y bg-muted/50"><tr>
           <th scope="col" className="w-[54%] px-1 py-2 sm:px-2">商品条码</th>
@@ -716,7 +743,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
                 {row.price && !validShelfPrice(row.price) && <p className="text-xs text-destructive">请输入 1–100,000 的整数</p>}
                 {!row.price && row.priceMessage && <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">{row.priceMessage}</p>
-                  {!recording && <Button size="sm" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput, row.id, "price")}>补拍含税价</Button>}
+                  <Button size="sm" variant="outline" disabled={!canCapture} onClick={() => openPhoto(cameraInput, row.id, "price")}>补拍含税价</Button>
                 </div>}
               </td>
             </tr>
@@ -743,7 +770,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         <span>{first + 1}–{Math.min(first + shelfPageSize, queue.length)} / {queue.length}</span>
         <Button variant="outline" disabled={currentPage === lastPage} onClick={() => setPage(currentPage + 1)}>下一页</Button>
       </nav>}
-      <div className={"space-y-2 border-t bg-card py-2 " + (queue.length && !recording ? "sticky bottom-[var(--app-nav-height)] z-10" : "")}>
+      <div className={"space-y-2 border-t bg-card py-2 " + (queue.length ? "sticky bottom-[var(--app-nav-height)] z-10" : "")}>
         {batch.hint && <p id="shelf-save-hint" role="status" className="text-xs text-muted-foreground">{batch.hint}</p>}
         <div className="flex flex-wrap items-center gap-2">
           {batch.line && <Button variant="outline" className="min-h-11" onClick={() => focusRow(batch.line - 1, batch.phase === "invalid-price" ? "price" : "code")}>查看第 {batch.line} 行</Button>}

@@ -36,7 +36,7 @@ export function sharpness(source, barcode) {
 export async function readBurst(frames, read, previous) {
   const readings = []
   const seen = new Set()
-  for (const frame of frames) {
+  for await (const frame of frames) {
     if (seen.has(frame.time)) continue
     seen.add(frame.time)
     try { readings.push(await read(frame)) }
@@ -89,4 +89,41 @@ export async function readSnapshot(frame, read) {
   const image = await loadScanImage(frame.blob)
   try { return await read(image) }
   finally { image.width = image.height = 0 }
+}
+
+// The active reader can start immediately. Only labels waiting behind it
+// need compressed frames. End the stream on agreement, timeout or a new JAN.
+export function createLiveBurst(timeout = 650) {
+  const frames = []
+  let closed = false, wake
+  const ready = new Promise(resolve => { wake = resolve })
+  let second
+  const pair = new Promise(resolve => { second = resolve })
+  const timer = setTimeout(finish, timeout)
+  function finish() {
+    if (closed) return
+    clearTimeout(timer)
+    closed = true
+    second()
+    wake()
+  }
+  function add(frame) {
+    if (closed || frames.some(item => item.time === frame.time)) return false
+    frames.push(frame)
+    if (frames.length >= 2) second()
+    if (frames.length >= 4) finish()
+    return true
+  }
+  async function* stream() {
+    if (frames[0]) yield frames[0]
+    await pair
+    const best = items => items.reduce((a,b) => a.score >= b.score ? a : b)
+    if (frames.length < 2) return
+    const next = best(frames.slice(1))
+    yield next
+    await ready
+    const remaining = frames.slice(1).filter(frame => frame !== next)
+    if (remaining.length) yield best(remaining)
+  }
+  return { frames, ready, add, finish, stream, get closed() { return closed } }
 }
