@@ -101,7 +101,7 @@ export async function createShelfReader({ live = false } = {}) {
   } catch (error) {
     logDiagnostic("shelf-reader", "warn", "barcode_detector_init_failed", { error })
   }
-  let readers
+  let readers, center
   let zxingUnavailable = false
   return async (canvas) => {
     if (!canvas) return classifyShelfCodes([])
@@ -153,6 +153,22 @@ export async function createShelfReader({ live = false } = {}) {
     }
     if (!readers) return withBarcodeLocation(values, locations)
 
+    // Tall previews include shelf edges and glare. Give ZXing a smaller
+    // contrast window first, but keep the full frame for price matching.
+    if (live && canvas.height > 640 && typeof document !== "undefined") {
+      center ??= document.createElement("canvas")
+      const width = Math.round(canvas.width * .72)
+      const height = Math.round(canvas.height * .42)
+      if (center.width !== width) center.width = width
+      if (center.height !== height) center.height = height
+      const x = Math.round((canvas.width - width) / 2)
+      const y = Math.round((canvas.height - height) / 2)
+      center.getContext("2d", { willReadFrequently: true }).drawImage(canvas, -x, -y)
+      const code = decodeCanvas(readers.linear, center, (value, x0, x1, y0, y1) =>
+        record(value, x0 + x, x1 + x, y0 + y, y1 + y))
+      const anchor = locations.get(productCode(code))
+      if (anchor && readableEan(code, anchor.width * canvas.width)) return withBarcodeLocation([code], locations)
+    }
     const linear = decodeCanvas(readers.linear, canvas, record)
     values.push(decodeCanvas(readers.qr, canvas))
     if (readableEan(linear, locations.get(linear)?.width * canvas.width)) values.push(linear)

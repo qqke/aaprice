@@ -128,10 +128,10 @@ function tryDecodeRuns(runs, starts, width, y) {
   return null
 }
 
-function scanRow(luma, rowOffset, width, y) {
+function scanRow(luma, width, y) {
   let min = 255, max = 0
   for (let x = 0; x < width; x++) {
-    const v = luma[rowOffset + x]
+    const v = luma[x]
     if (v < min) min = v
     if (v > max) max = v
   }
@@ -140,10 +140,10 @@ function scanRow(luma, rowOffset, width, y) {
 
   const runs = []
   const starts = []
-  let currentDark = luma[rowOffset] < threshold
+  let currentDark = luma[0] < threshold
   let runStart = 0
   for (let x = 1; x < width; x++) {
-    const dark = luma[rowOffset + x] < threshold
+    const dark = luma[x] < threshold
     if (dark !== currentDark) {
       runs.push(x - runStart)
       starts.push(runStart)
@@ -158,7 +158,7 @@ function scanRow(luma, rowOffset, width, y) {
   if (runs.length < 43) return null
 
   // Forward scan (start on dark runs only: index 0 if row started dark, else index 1)
-  const firstDark = luma[rowOffset] < threshold ? 0 : 1
+  const firstDark = luma[0] < threshold ? 0 : 1
   const fwdRuns = firstDark === 0 ? runs : runs.slice(1)
   const fwdStarts = firstDark === 0 ? starts : starts.slice(1)
   const forward = tryDecodeRuns(fwdRuns, fwdStarts, width, y)
@@ -169,7 +169,7 @@ function scanRow(luma, rowOffset, width, y) {
   const revStarts = new Array(revRuns.length + 1)
   revStarts[0] = 0
   for (let k = 0; k < revRuns.length; k++) revStarts[k + 1] = revStarts[k] + revRuns[k]
-  const lastDark = (runs.length % 2 === 1 ? (luma[rowOffset] < threshold) : !(luma[rowOffset] < threshold))
+  const lastDark = (runs.length % 2 === 1 ? (luma[0] < threshold) : !(luma[0] < threshold))
   const revSliceRuns = lastDark ? revRuns : revRuns.slice(1)
   const revSliceStarts = lastDark ? revStarts : revStarts.slice(1)
   const reversed = tryDecodeRuns(revSliceRuns, revSliceStarts, width, y)
@@ -191,21 +191,22 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
   const ctx = canvas.getContext?.("2d", { willReadFrequently: true }) || canvas.getContext?.("2d")
   if (!ctx) return []
   const data = ctx.getImageData(0, 0, width, height).data
-  const luma = new Uint8Array(width * height)
-  for (let i = 0, p = 0; i < luma.length; i++, p += 4) {
-    luma[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8
-  }
+  const luma = new Uint8Array(width)
 
-  // Sample evenly across middle 80% first, then outer bands; stop at consensus or distinct hits.
+  // Keep two scanlines inside short shelf barcodes even on tall viewfinders.
+  // Convert only sampled rows and reuse a single luminance buffer.
   const counts = new Map()
   const hits = new Map()
-  const step = Math.max(1, Math.floor(height / 24))
+  const step = Math.max(1, Math.min(requireConsensus ? 12 : height, Math.floor(height / 24)))
   const rows = []
   for (let y = Math.floor(height * 0.5); y < height; y += step) rows.push(y)
   for (let y = Math.floor(height * 0.5) - step; y >= 0; y -= step) rows.push(y)
 
   for (const y of rows) {
-    const match = scanRow(luma, y * width, width, y)
+    for (let i = 0, p = y * width * 4; i < width; i++, p += 4) {
+      luma[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8
+    }
+    const match = scanRow(luma, width, y)
     if (!match) continue
     const n = (counts.get(match.rawValue) || 0) + 1
     counts.set(match.rawValue, n)
