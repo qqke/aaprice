@@ -1,6 +1,7 @@
 import { findPhotoBarcodes, shelfLabelLimits } from "./shelf-barcodes.mjs"
 import { readLabelPair, readAdjacentShelfPrice, readBlackShelfPrice, readPriceAboveBarcode, readSideBySideShelfPrice, readStackedShelfPrice } from "./shelf-stacked-price.mjs"
 import { preferredShelfPrice } from "./admin-shelf-scan.mjs"
+import { readNearbyPrices } from "./shelf-nearby-prices.mjs"
 import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
 import { appPath } from "./paths.mjs"
 import { logDiagnostic } from "./logger.mjs"
@@ -25,10 +26,10 @@ export async function createShelfPriceWorker() {
   let worker
   try {
     worker = await Promise.race([starting, failed])
-    await worker.setParameters({
+    await Promise.race([worker.setParameters({
       tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
       tessedit_char_whitelist: "0123456789,. ",
-    })
+    }), failed])
     return worker
   } catch (error) {
     logDiagnostic("ocr", "error", "worker_startup_failed", { error })
@@ -59,7 +60,7 @@ export async function recognizeShelfPrice(worker, canvas, options = {}) {
   }
 }
 
-async function readPrice(worker, canvas, { priceOnly = false, barcode, evidence, preferred, photoBoxes }) {
+async function readPrice(worker, canvas, { priceOnly = false, barcode, evidence, preferred, photoBoxes, checkedNearby = false }) {
   if (!priceOnly) {
     // A decoder may return only one JAN even when several tags are visible.
     // Never fall back to a whole-frame price in that case.
@@ -75,6 +76,16 @@ async function readPrice(worker, canvas, { priceOnly = false, barcode, evidence,
       y: (box.top+box.bottom)/(2*canvas.height) }
     const [left, right] = shelfLabelLimits(boxes, box, canvas.width)
     const anchorPrice = detected || barcode
+    // Keep multi-label photos on the bounded per-JAN path. Only search
+    // the extra directions inside the visible guide and once per frame.
+    if (boxes.length <= 1 && anchorPrice && !checkedNearby) {
+      const nearby = await readNearbyPrices(worker, canvas, anchorPrice, barcode?.guide)
+      if (nearby === null) return ""
+      if (nearby) {
+        if (evidence) evidence.layout = "paired"
+        return nearby
+      }
+    }
     const pair = await readLabelPair(worker, canvas, barcode || detected, left, right)
     if (pair === null) return ""
     if (pair) {
@@ -109,7 +120,7 @@ async function readPrice(worker, canvas, { priceOnly = false, barcode, evidence,
       try {
         inner.getContext("2d").drawImage(canvas, guide.x * canvas.width, guide.y * canvas.height,
           inner.width, inner.height, 0, 0, inner.width, inner.height)
-        return await readPrice(worker, inner, { evidence, preferred, barcode: {
+        return await readPrice(worker, inner, { evidence, preferred, checkedNearby: true, barcode: {
           x: (x - guide.x) / guide.width, y: (y - guide.y) / guide.height, width: width / guide.width,
         } })
       } finally { inner.width = inner.height = 0 }

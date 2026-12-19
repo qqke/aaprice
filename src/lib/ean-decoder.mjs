@@ -192,26 +192,46 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
   if (!ctx) return []
   const data = ctx.getImageData(0, 0, width, height).data
   const luma = new Uint8Array(width)
+  const adjusted = new Uint8Array(width)
+  const sums = new Uint32Array(width + 1)
+  const radius = Math.max(12, Math.round(width / 36))
 
   // Keep two scanlines inside short shelf barcodes even on tall viewfinders.
   // Convert only sampled rows and reuse a single luminance buffer.
   const counts = new Map()
   const hits = new Map()
-  const step = Math.max(1, Math.min(requireConsensus ? 12 : height, Math.floor(height / 24)))
+  const step = Math.max(1, Math.min(requireConsensus ? 9 : height, Math.ceil(height / 64)))
   const rows = []
   for (let y = Math.floor(height * 0.5); y < height; y += step) rows.push(y)
   for (let y = Math.floor(height * 0.5) - step; y >= 0; y -= step) rows.push(y)
 
+  let previous
   for (const y of rows) {
+    let identical = y !== rows[0]
     for (let i = 0, p = y * width * 4; i < width; i++, p += 4) {
-      luma[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8
+      const value = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8
+      if (value !== luma[i]) identical = false
+      luma[i] = value
     }
-    const match = scanRow(luma, width, y)
+    let match = identical ? previous : scanRow(luma, width, y)
+    if (!identical && !match) {
+      // Adapt the threshold along the row for labels partly in shadow.
+      for (let x = 0; x < width; x++) sums[x + 1] = sums[x] + luma[x]
+      for (let x = 0; x < width; x++) {
+        const left = Math.max(0, x - radius), right = Math.min(width, x + radius + 1)
+        adjusted[x] = (luma[x] + 5) * (right - left) < sums[right] - sums[left] ? 0 : 255
+      }
+      match = scanRow(adjusted, width, y)
+    }
+    previous = match
     if (!match) continue
     const n = (counts.get(match.rawValue) || 0) + 1
     counts.set(match.rawValue, n)
     if (!hits.has(match.rawValue)) hits.set(match.rawValue, match)
-    if (n >= 2 && hits.size === 1 && y < height * 0.25) break
+    else {
+      const box = hits.get(match.rawValue).boundingBox
+      box.y += (y - box.y) / n
+    }
   }
 
   // Filter out single-scanline noise when multiple lines exist unless height is tiny.

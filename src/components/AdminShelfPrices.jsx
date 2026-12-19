@@ -291,9 +291,25 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   }
 
   async function readPrice(canvas, priceOnly, barcode, evidence, preferred) {
-    const worker = await getWorker()
+    const loading = getWorker()
+    const worker = await loading
     const { recognizeShelfPrice } = await import("@/lib/admin-shelf-ocr.mjs")
-    return recognizeShelfPrice(worker, canvas, { priceOnly, barcode, evidence, preferred })
+    let timer
+    try {
+      return await Promise.race([
+        recognizeShelfPrice(worker, canvas, { priceOnly, barcode, evidence, preferred }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("OCR recognition timed out")), 15_000)
+        }),
+      ])
+    } catch (error) {
+      if (workerRef.current === loading) {
+        workerRef.current = null
+        void worker.terminate().catch(() => {})
+      }
+      logDiagnostic("shelf-live", "error", "ocr_failed", { error })
+      throw error
+    } finally { clearTimeout(timer) }
   }
 
   async function fillPrice(id, canvas, priceOnly = false, barcode) {
@@ -325,10 +341,10 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     const next = { ...newRow(selectedStore, code), live: true }
     const key = quoteKey(next)
     const retry = key && (!index.current || index.current.has(key)) && rows.current.find(item =>
-      item.live && !item.price && item.priceMessage && !item.priceEdited && !item.attempted &&
+      (!item.live || item.priceMessage) && !item.price && !item.priceEdited && !item.attempted &&
       item.code === code && quoteKey(item) === key && !(item.candidates?.length > 1))
     const row = retry || next
-    if (retry) updateRow(row.id, { priceMessage: "" })
+    if (retry) updateRow(row.id, { live: true, priceMessage: "" })
     else if (!appendScan(row)) {
       const existing = rows.current.find(item => quoteKey(item) === key)
       if (existing) setRecentIds(ids => [existing.id, ...ids.filter(id => id !== existing.id)].slice(0, 10))
@@ -641,10 +657,15 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         <span className="shrink-0 text-xs tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {queue.filter(r => r.live && !r.price && !r.priceMessage).length} · 待复核 {reviews.length}</span>
       </header>
       {diskError && <p role="alert">{diskError}</p>}
-      <ShelfStream recent={recent} checking={checking} onCapture={captureLive} onSample={sampleLive} onStop={message => {
+      <ShelfStream recent={recent} checking={checking} onCapture={captureLive} onSample={sampleLive} onStop={(message, row) => {
         burst.current?.finish()
         setStreaming(false)
         setCameraStatus(message)
+        if (row) {
+          const reviewIndex = reviews.findIndex(item => item.id === row.id)
+          if (reviewIndex >= 0) setCursor(reviewIndex)
+          focusRow(rows.current.findIndex(item => item.id === row.id), "price")
+        }
       }} />
     </section>
   }

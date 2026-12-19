@@ -1,6 +1,6 @@
 // Locate groups of similarly sized, aligned ink shapes on a small working image.
 // OCR only receives the corresponding crops from the original resolution.
-export function findShelfAmountLines(source, { paired = false } = {}) {
+export function findShelfAmountLines(source, { paired = false, limit = 4 } = {}) {
   if (!source?.width || !source?.height) return []
   const small = document.createElement("canvas")
   const scale = Math.min(1, 960 / Math.max(source.width, source.height), Math.sqrt(520000 / (source.width * source.height)))
@@ -133,7 +133,7 @@ export function findShelfAmountLines(source, { paired = false } = {}) {
     const score = Math.sqrt(anchor.height) * regular / group.length * Math.min(regular, 4)
     lines.push({ x: left / scale, y: top / scale, width: (right - left) / scale, height: (bottom + 1 - top) / scale, score })
   }
-  return paired ? lines : lines.sort((a, b) => b.score - a.score).slice(0, 4)
+  return paired ? lines : lines.sort((a, b) => b.score - a.score).slice(0, limit)
 }
 
 export function makeAmountLineImage(source, line) {

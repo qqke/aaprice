@@ -6,8 +6,9 @@ export async function verifyShelfStream(page) {
   await page.evaluate(() => {
     const canvas = document.createElement("canvas")
     canvas.width = 960
-    canvas.height = 540
+    canvas.height = 1280
     const ctx = canvas.getContext("2d")
+    ctx.translate(0, 370)
     const left = ["0001101","0011001","0010011","0111101","0100011","0110001","0101111","0111011","0110111","0001011"]
     const parity = ["LLLLLL","LLGLGG","LLGGLG","LLGGGL","LGLLGG","LGGLLG","LGGGLL","LGLGLG","LGLGGL","LGGLGL"]
     const invert = s => Array.from(s, v => v === "1" ? "0" : "1").join("")
@@ -19,7 +20,7 @@ export async function verifyShelfStream(page) {
       const mask = parity[Number(code[0])]
       const bars = "101" + Array.from(code.slice(1,7), (v, p) => mask[p] === "L" ? left[v] : Array.from(invert(left[v])).reverse().join("")).join("")
         + "01010" + Array.from(code.slice(7), v => invert(left[v])).join("") + "101"
-      ctx.fillStyle = "white"; ctx.fillRect(0,0,960,540)
+      ctx.fillStyle = "white"; ctx.fillRect(0,-370,960,1280)
       ctx.fillStyle = "black"; ctx.font = "bold 76px sans-serif"
       if (i === 41) {
         ctx.font = "bold 24px sans-serif"
@@ -48,14 +49,14 @@ export async function verifyShelfStream(page) {
   // Reveal the price after the first miss. The barcode never leaves the frame.
   await page.evaluate(() => {
     const observer = new MutationObserver(() => {
-      if (!document.querySelector("#admin-panel-shelf")?.textContent.includes("未能确认含税价")) return
+      if (!document.querySelector(".capture-item")?.textContent.includes("待复核")) return
       observer.disconnect()
       window.shelfOptics.reveal()
     })
     observer.observe(document.body, { childList: true, subtree: true, characterData: true })
   })
   await page.getByRole("button", { name: "连续扫描" }).click()
-  await page.waitForFunction(() => document.querySelector('input[aria-label="第 1 行价格"]')?.value === "3456", {}, {timeout: 35000})
+  await page.waitForFunction(() => document.querySelector(".capture-item strong.text-teal-200")?.textContent.includes("3,456"), {}, {timeout: 35000})
   const started = performance.now()
   await page.evaluate(async () => {
     for (let n = 1; n <= 40; n++) {
@@ -66,9 +67,8 @@ export async function verifyShelfStream(page) {
   const elapsed = performance.now() - started
   // Price on the left, smaller numerals, and an unrelated larger code on the right.
   await page.evaluate(() => window.shelfOptics.next(41))
-  await page.waitForFunction(() => Array.from(document.querySelectorAll('input[aria-label$="行价格"]'))
-    .some(input => input.value === String(3456 + 108 * 41)), {}, { timeout: 15000 })
-  await page.getByRole("button", { name: "停止扫描" }).click()
+  await page.waitForFunction(() => document.querySelector(".capture-item strong.text-teal-200")?.textContent.includes("7,884"), {}, { timeout: 15000 })
+  await page.getByRole("button", { name: "结束并复核" }).click()
   await page.waitForFunction(() => !["processing","scanning"].includes(document.querySelector("[data-save-state]")?.dataset.saveState))
   const result = await page.evaluate(() => {
     window.shelfOptics.stop()
@@ -77,7 +77,7 @@ export async function verifyShelfStream(page) {
     return { scanned: codes.length, correct: codes.filter((input,i) => window.shelfOptics.expected.get(input.value) === prices[i].value).length,
       wrong: codes.flatMap((input,i) => window.shelfOptics.expected.get(input.value) === prices[i].value ? [] : [[input.value, prices[i].value]]) }
   })
-  assert.ok(result.scanned > 1, "continuous scanning should accept multiple different barcodes")
+  assert.equal(result.scanned, 42, "every label must be captured exactly once")
   assert.deepEqual(result.wrong, [], "each captured barcode must have its own tax-inclusive price")
   console.log("Shelf camera fixture:", result.correct - 2, "/ 40 changing labels correctly paired in",
     (elapsed / 1000).toFixed(1), "seconds after warm-up")

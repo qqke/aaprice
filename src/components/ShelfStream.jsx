@@ -14,8 +14,8 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
   const [torch, setTorch] = useState(null)
   const videoRef = useRef(null)
   const guideRef = useRef(null)
-  const callbacks = useRef({ onCapture, onSample, onStop })
-  callbacks.current = { onCapture, onSample, onStop }
+  const callbacks = useRef({ onCapture, onSample, onStop, recent })
+  callbacks.current = { onCapture, onSample, onStop, recent }
   const [message, setMessage] = useState("正在启动后置相机…")
 
   useEffect(() => {
@@ -30,6 +30,7 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
     }
     const paceTimer = setInterval(updatePace, 5000)
     let stream, timer, lastCode = "", duplicate = false, stopped = false
+    let retries = 0, retryAfter = 0
     function stop(message) {
       if (stopped) return
       stopped = true
@@ -37,6 +38,7 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
       clearInterval(paceTimer)
       stream?.getTracks().forEach((track) => track.stop())
       video.srcObject = null
+      canvas.width = canvas.height = photo.width = photo.height = 0
       if (message) callbacks.current.onStop(message)
     }
     const onHidden = () => { if (document.hidden) stop("切到后台，连续扫描已停止。") }
@@ -58,7 +60,8 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
         video.srcObject = stream
         await video.play()
         const track = stream.getVideoTracks()[0]
-        const caps = track?.getCapabilities?.()
+        let caps
+        try { caps = track?.getCapabilities?.() } catch { /* Camera can still stream. */ }
         if (caps?.torch) setTorch(false)
         if (caps?.focusMode?.includes("continuous")) {
           try { await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }) } catch {}
@@ -99,14 +102,32 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
                 setMessage(message)
               } else if (lastCode !== code) {
                 interval = 55
+                retries = retryAfter = 0
                 const result = callbacks.current.onCapture(code, source, barcode, frameTime)
                 duplicate = Boolean(result.duplicate)
                 if (result.accepted) lastCode = code
                 if (result.added) { count++; updatePace() }
                 setMessage(result.message)
               } else if (!duplicate) {
-                const feedback = callbacks.current.onSample(code, source, barcode, frameTime)
-                if (feedback) { interval = feedback.done ? 110 : 55; setMessage(feedback.message) }
+                const row = callbacks.current.recent.find(item => item.code === code)
+                if (row?.priceMessage && !row.price && !row.priceEdited && !row.attempted) {
+                  // Only spend a retry after the previous burst has settled.
+                  // Keep conflicting readings for manual review.
+                  if (retries >= 2 || row.candidates?.length > 1) {
+                    setMessage("请点下方条码核对含税价，或继续扫下一件。")
+                    duplicate = true
+                  } else if (!retryAfter) {
+                    retryAfter = performance.now() + 400
+                    setMessage("请稳住价签，正在补读含税价。")
+                  } else if (performance.now() >= retryAfter) {
+                    const result = callbacks.current.onCapture(code, source, barcode, frameTime)
+                    if (result.accepted) { retries++; retryAfter = 0; duplicate = Boolean(result.duplicate) }
+                    setMessage(result.message)
+                  }
+                } else {
+                  const feedback = callbacks.current.onSample(code, source, barcode, frameTime)
+                  if (feedback) { interval = feedback.done ? 110 : 55; setMessage(feedback.message) }
+                }
               }
             }
           } catch {
@@ -140,18 +161,21 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
           const candidate = row.priceMessage ? row.candidates?.length === 1 && row.candidates[0]
             : checking?.id === row.id && checking.price
           const yen = amount => "¥" + Number(amount).toLocaleString("ja-JP")
-          return <li key={row.id} className="capture-item" data-id={row.id}>
+          return <li key={row.id} data-id={row.id}>
+            <button type="button" className="capture-item" aria-label={"停止并核对条码 " + row.code}
+              onClick={() => onStop("已停止扫描，请核对选中的含税价。", row)}>
             <span className="font-mono">{i === 0 && <span className="sr-only">最新扫描 </span>}{row.code.slice(0,-4)}<strong>{row.code.slice(-4)}</strong></span>
             {row.price ? <strong className="text-teal-200">✓ {yen(row.price)}</strong>
               : row.priceMessage ? <span className="text-amber-300">{candidate && yen(candidate)} 待复核</span>
               : !row.live || row.priceEdited ? <span className="text-amber-300">待填价</span>
               : candidate ? <span className="text-amber-200">{yen(candidate)} 核对中</span>
               : <span className="text-white/75">识价中…</span>}
+            </button>
           </li>
         })}
       </ol>
       <div className="mt-1 flex items-center justify-between gap-1 px-1 text-xs text-white/70">
-        <span>最近扫描 · 含税价</span>
+        <span>含税价 · 点条码复核</span>
         <span className="tabular-nums">{pace ? pace.count + " 件 · " + pace.rate + " 件/分" : "等待扫码"}</span>
       </div>
     </section>

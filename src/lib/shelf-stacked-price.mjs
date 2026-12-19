@@ -330,7 +330,8 @@ export async function readStackedShelfPrice(worker, source, barcode) {
       if (barcode.width < .25) return { price: "", ambiguous: true }
     }
   }
-  const bands = redPriceBands(source, [0, height * .38, width, height * .62])
+  // A horizontal cut through a price can split its digits into unrelated bands.
+  const bands = redPriceBands(source, [0, 0, width, height])
   // Several price blocks on the same shelf: global OCR could select a neighbour.
   if (bands.length > 1 && bands.some(b => b !== bands[0] &&
       Math.abs(b.x - bands[0].x) > Math.max(b.w, bands[0].w) &&

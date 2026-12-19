@@ -17,19 +17,25 @@ export function decidePrice(readings, previous) {
 export function sharpness(source, barcode) {
   const small = document.createElement("canvas")
   small.width = 240
-  // Weight the printed amounts instead of sharp stripes on the barcode.
-  const height = barcode ? Math.max(source.height * .45, source.height * barcode.y - source.width * barcode.width * .1) : source.height
+  // Score detail on all sides of the JAN without counting the stripes.
+  const height = source.height
   small.height = Math.max(2, Math.round(height * 240 / source.width))
   const ctx = small.getContext("2d")
   ctx.drawImage(source, 0, 0, source.width, height, 0, 0, small.width, small.height)
   const pixels = ctx.getImageData(0, 0, small.width, small.height).data
   let score = 0
   const stride = small.width * 4
-  for (let i = stride + 5; i < pixels.length; i += 4) {
-    if (i % stride === 1) continue
-    const edge = 2 * pixels[i] - pixels[i - 4] - pixels[i - stride]
-    score += edge * edge
+  const left = barcode?.x * small.width, right = left + barcode?.width * small.width
+  const center = barcode?.y * small.height
+  for (let y = 1; y < small.height; y++) {
+    for (let x = 1; x < small.width; x++) {
+      if (x >= left && x <= right && Math.abs(y - center) < (right - left) * .18) continue
+      const i = y * stride + x * 4 + 1
+      const edge = 2 * pixels[i] - pixels[i - 4] - pixels[i - stride]
+      score += edge * edge
+    }
   }
+  small.width = small.height = 0
   return score / pixels.length
 }
 
