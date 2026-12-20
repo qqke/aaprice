@@ -1,6 +1,6 @@
 // Locate groups of similarly sized, aligned ink shapes on a small working image.
 // OCR only receives the corresponding crops from the original resolution.
-export function findShelfAmountLines(source, { paired = false, limit = 4 } = {}) {
+export function findShelfAmountLines(source, { paired = false, limit = 4, separate = false } = {}) {
   if (!source?.width || !source?.height) return []
   const small = document.createElement("canvas")
   const scale = Math.min(1, 960 / Math.max(source.width, source.height), Math.sqrt(520000 / (source.width * source.height)))
@@ -32,6 +32,10 @@ export function findShelfAmountLines(source, { paired = false, limit = 4 } = {})
   // Pad ink with a 1px zero border so 8-neighbor flood fill never needs bounds checks or division.
   const padW = w + 2
   const ink = new Uint8Array(padW * (h + 2))
+  // Blurred strokes connect well before the centre of each digit fades.
+  // Use a fraction of the local brightness to cut those weak connections.
+  const threshold = separate ? .76 : 1
+  const offset = separate ? 8 : 16
   const radius = Math.max(8, Math.round(w / 30))
   for (let y = 0; y < h; y++) {
     const top = y > radius ? y - radius : 0
@@ -45,7 +49,7 @@ export function findShelfAmountLines(source, { paired = false, limit = 4 } = {})
       const left = x > radius ? x - radius : 0
       const right = x + radius + 1 < w ? x + radius + 1 : w
       const sum = integral[botOff + right] - integral[topOff + right] - integral[botOff + left] + integral[topOff + left]
-      if ((gray[grayOff + x] + 16) * (right - left) * dy < sum) ink[inkOff + x] = 1
+      if ((gray[grayOff + x] + offset) * (right - left) * dy < sum * threshold) ink[inkOff + x] = 1
     }
   }
 
@@ -75,7 +79,7 @@ export function findShelfAmountLines(source, { paired = false, limit = 4 } = {})
         }
       }
       const height = bottom - top + 1, width = right - left + 1
-      if (height >= 6 && height <= h * 0.65 && width >= height * 0.17 && width <= height * 1.5 && count >= height * width * 0.12) {
+      if (height >= 6 && height <= h * 0.65 && width >= height * 0.17 && width <= height * (separate ? 1.95 : 1.5) && count >= height * width * 0.12) {
         shapes.push({ left, right, top, bottom, height })
       }
     }
@@ -100,14 +104,14 @@ export function findShelfAmountLines(source, { paired = false, limit = 4 } = {})
     if (used.has(anchor)) continue
     // The plastic rail beside a price can look like a tall leading 1.
     // Ignore mismatched heights when looking for separate large/small groups.
-    const minH = anchor.height * (paired ? .86 : .68), maxH = anchor.height * (paired ? 1.16 : 1.25)
+    const minH = anchor.height * (paired ? .86 : separate ? .78 : .68), maxH = anchor.height * (paired ? 1.16 : 1.25)
     const maxY = anchor.height * (paired ? .22 : .55), spanX = 7 * anchor.height
     const minLeft = anchor.left - spanX, maxLeft = anchor.left + spanX
     let group = []
     for (let i = lowerBoundLeft(minLeft); i < byLeft.length && byLeft[i].left <= maxLeft; i++) {
       const s = byLeft[i]
       if (used.has(s) || s.height < minH || s.height > maxH || Math.abs(s.bottom - anchor.bottom) > maxY) continue
-      if (group.length && s.left - group.at(-1).right > anchor.height * 0.65) {
+      if (group.length && s.left - group.at(-1).right > anchor.height * (separate ? .92 : .65)) {
         if (group.includes(anchor)) break
         group = []
       }

@@ -56,3 +56,18 @@ test("small price columns beside a wide JAN exclude diagonal codes and fine prin
   assert.deepEqual(pairs([{ ...a, x: 510, y: 700 }, { ...b, x: 515, y: 725 }]), [])
   assert.deepEqual(pairs([a, { ...b, height: 9 }]), [])
 })
+
+test("a wider second price row still blocks a conflicting auto-fill", () => {
+  const anchor = { x: 270 / 760, y: 374 / 540, width: 240 / 760 }
+  const lines = [
+    { x: 164, y: 198, width: 186, height: 83 },
+    { x: 426, y: 240, width: 92, height: 40 },
+    { x: 182, y: 100, width: 92, height: 40 },
+    { x: 364, y: 99, width: 123, height: 42 },
+  ]
+  const pairs = nearbyPricePairs(lines, 760, 540, anchor)
+  const readings = new Map(lines.map((line, i) => [line, { value: [598,657,980,1078][i], confidence: 91 }]))
+  assert.equal(matchNearbyPrices(pairs, readings), null)
+  lines[3].y += 20
+  assert.equal(matchNearbyPrices(nearbyPricePairs(lines, 760, 540, anchor), readings), "657")
+})

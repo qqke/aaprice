@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 
 // Feed actual EAN-13 pixels and two changing numeric prices to the normal camera,
 // barcode decoder and OCR worker. The fixture never writes prices to the server.
-export async function verifyShelfStream(page) {
+export async function verifyShelfStream(page, intervalMs = 675) {
   await page.evaluate(() => {
     const canvas = document.createElement("canvas")
     canvas.width = 960
@@ -68,12 +68,12 @@ export async function verifyShelfStream(page) {
   assert.equal(await page.evaluate(() => window.shelfOptics.torch), false)
   assert.ok(await capture.evaluate(el => el.scrollWidth <= innerWidth && el.scrollHeight <= innerHeight))
   const started = performance.now()
-  await page.evaluate(async () => {
+  await page.evaluate(async interval => {
     for (let n = 1; n <= 40; n++) {
       window.shelfOptics.next(n)
-      await new Promise(resolve => setTimeout(resolve, 675))
+      await new Promise(resolve => setTimeout(resolve, interval))
     }
-  })
+  }, intervalMs)
   const elapsed = performance.now() - started
   // Price on the left, smaller numerals, and an unrelated larger code on the right.
   await page.evaluate(() => window.shelfOptics.next(41))

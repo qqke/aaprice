@@ -1,4 +1,4 @@
-import { findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
+import { amountPairs, findShelfAmountLines } from "./shelf-price-regions.mjs"
 import { isTaxPair, parseYenToken } from "./tax-price.mjs"
 
 // Look around the JAN in every direction. Exclude the bars and never
@@ -28,7 +28,11 @@ export function nearbyPricePairs(lines, width, height, barcode) {
       }
       const gapX = Math.max(a.x - b.x - b.width, b.x - a.x - a.width)
       const gapY = Math.max(a.y - b.y - b.height, b.y - a.y - a.height)
-      if (gapX > h * 1.6 || gapY > h * 1.8 || (gapX > 0 && gapY > 0)) continue
+      // A second price row may have a wider gap for tax/unit text. Include
+      // both amounts in conflict detection only when their baselines agree.
+      const sameRow = Math.min(a.height, b.height) >= span * .12 &&
+        Math.abs((a.y + a.height) - (b.y + b.height)) <= h * .2
+      if (gapX > h * (sameRow ? 2.5 : 1.6) || gapY > h * 1.8 || (gapX > 0 && gapY > 0)) continue
       if (Math.min(a.x, b.x) < right && Math.max(a.x + a.width, b.x + b.width) > left &&
           Math.min(a.y, b.y) < y && Math.max(a.y + a.height, b.y + b.height) > y) continue
       pairs.push([a, b])
@@ -52,11 +56,31 @@ export function matchNearbyPrices(pairs, readings) {
 // Read only the candidate numbers in one worker call. Each crop has a separate
 // slot so a skipped or wrapped line can't shift all subsequent readings.
 export async function readNearbyPrices(worker, canvas, barcode, guide) {
-  const lines = findShelfAmountLines(canvas, { limit: 10 })
+  const result = await readPairs(worker, canvas, barcode, guide, true)
+  // Only a miss warrants another attempt. Conflicting prices always go to review.
+  if (result !== "") return result
+  return readPairs(worker, canvas, barcode, guide, false)
+}
+
+async function readPairs(worker, canvas, barcode, guide, separate) {
+  const lines = findShelfAmountLines(canvas, { limit: 10, separate })
     .filter(line => !guide || (line.x >= guide.x * canvas.width && line.y >= guide.y * canvas.height &&
       line.x + line.width <= (guide.x + guide.width) * canvas.width &&
       line.y + line.height <= (guide.y + guide.height) * canvas.height))
-  const pairs = nearbyPricePairs(lines, canvas.width, canvas.height, barcode)
+  let pairs = nearbyPricePairs(lines, canvas.width, canvas.height, barcode)
+  // On large shelf tags the printed JAN, model and unit count can surround
+  // the two prices. Keep aligned large/small amounts together in the first pass.
+  if (separate) {
+    const span = barcode.width * canvas.width
+    const aligned = amountPairs(lines, span).filter(([large, small]) =>
+      large.height >= span * .28 && small.height >= span * .13 &&
+      pairs.some(pair => pair.includes(large) && pair.includes(small)))
+    // Keep competing groups of comparable size so disagreement still blocks auto-fill.
+    if (aligned.length) {
+      const minHeight = Math.min(...aligned.map(([, small]) => small.height)) * .75
+      pairs = pairs.filter(([a, b]) => Math.min(a.height, b.height) >= minHeight)
+    }
+  }
   const candidates = [...new Set(pairs.flat())]
   if (!pairs.length || candidates.length > 6) return ""
   // Downsampling can join two small digits into a single wide shape.
@@ -65,7 +89,7 @@ export async function readNearbyPrices(worker, canvas, barcode, guide) {
   const crops = candidates.map(line => {
     if (line.height >= barcode.width * canvas.width * .07 ||
         (line.x < (barcode.x + barcode.width) * canvas.width && line.x + line.width > barcode.x * canvas.width)) return line
-    const pad = line.height * 1.9
+    const pad = line.height * (separate ? .22 : 1.9)
     const left = line.x < barcode.x * canvas.width
     const x = Math.max(line.x - pad, (guide?.x ?? 0) * canvas.width,
       left ? 0 : (barcode.x + barcode.width) * canvas.width)
@@ -76,18 +100,30 @@ export async function readNearbyPrices(worker, canvas, barcode, guide) {
     return { x, y, width: right - x, height: bottom - y }
   })
   const sheet = document.createElement("canvas")
-  const slot = 88
-  sheet.width = 20 + Math.ceil(Math.max(...crops.map(line => line.width * Math.min(4, 52 / line.height))))
+  const slot = separate ? 70 : 88
+  const size = separate ? 40 : 52
+  sheet.width = 20 + Math.ceil(Math.max(...crops.map(line => line.width * Math.min(4, size / line.height))))
   sheet.height = slot * candidates.length
   try {
-    const context = sheet.getContext("2d", { alpha: false })
+    const context = sheet.getContext("2d", { alpha: false, willReadFrequently: separate })
     context.fillStyle = "white"
     context.fillRect(0, 0, sheet.width, sheet.height)
     crops.forEach((line, index) => {
-      const crop = makeAmountLineImage(canvas, line)
-      context.drawImage(crop, 0, index * slot + 8)
-      crop.width = crop.height = 0
+      const scale = Math.min(4, size / line.height)
+      const width = Math.round(line.width * scale)
+      const x = separate ? Math.floor((sheet.width - width) / 2) : 10
+      context.drawImage(canvas, line.x, line.y, line.width, line.height,
+        x, index * slot + (slot - size) / 2, width, Math.round(line.height * scale))
     })
+    if (separate) {
+      const pixels = context.getImageData(0, 0, sheet.width, sheet.height)
+      const rgba = pixels.data
+      for (let i = 0; i < rgba.length; i += 4) {
+        const gray = (rgba[i] + 2 * rgba[i + 1] + rgba[i + 2]) / 4
+        rgba[i] = rgba[i + 1] = rgba[i + 2] = (gray - 140) * 2 + 128
+      }
+      context.putImageData(pixels, 0, 0)
+    }
     const { data } = await worker.recognize(sheet, { tessedit_pageseg_mode: "6" }, { blocks: true, text: true })
     const readings = new Map()
     for (const block of data.blocks || []) for (const paragraph of block.paragraphs) for (const line of paragraph.lines) {

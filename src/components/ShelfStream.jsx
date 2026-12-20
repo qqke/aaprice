@@ -44,12 +44,13 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
       if (count) setPace({ count, rate: Math.round(count * 60000 / Math.max(1000, performance.now() - startedAt)) })
     }
     const paceTimer = setInterval(updatePace, 5000)
-    let stream, timer, lastCode = "", duplicate = false, stopped = false
+    let stream, timer, frameRequest, lastCode = "", duplicate = false, stopped = false
     let retries = 0, retryAfter = 0
     function stop(message) {
       if (stopped) return
       stopped = true
       clearTimeout(timer)
+      if (frameRequest != null) video.cancelVideoFrameCallback(frameRequest)
       clearInterval(paceTimer)
       stream?.getTracks().forEach((track) => track.stop())
       video.srcObject = null
@@ -84,11 +85,28 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
         if (stopped) return
         const read = await createShelfReader({ live: true })
         const ctx = canvas.getContext("2d", { willReadFrequently: true })
-        async function tick() {
+        // Decode at most once per presented frame. Shorten the gap during a
+        // burst, then return to the idle rate if the shelf stops changing.
+        let activeUntil = 0
+        function schedule(delay) {
           if (stopped) return
-          if (pause.current) { timer = setTimeout(tick, 120); return }
+          if (!video.requestVideoFrameCallback) {
+            timer = setTimeout(() => tick(video.currentTime), Math.max(30, delay))
+            return
+          }
+          const due = performance.now() + delay
+          function frame(now, metadata) {
+            if (stopped) return
+            if (now < due) frameRequest = video.requestVideoFrameCallback(frame)
+            else void tick(metadata.mediaTime)
+          }
+          frameRequest = video.requestVideoFrameCallback(frame)
+        }
+        async function tick(frameTime) {
+          if (stopped) return
+          if (pause.current) return schedule(120)
           const started = performance.now()
-          let interval = 110
+          let interval = started < activeUntil ? 60 : 110
           try {
             const crop = getBarcodeCrop(video.videoWidth, video.videoHeight,
               video.getBoundingClientRect(), guideRef.current.getBoundingClientRect())
@@ -103,20 +121,20 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
               const photoWidth = Math.round(bounds.width * scale)
               if (photo.width !== photoWidth) photo.width = photoWidth
               if (photo.height !== photoHeight) photo.height = photoHeight
-              const frameTime = video.currentTime
               photoCtx.drawImage(video, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, photoWidth, photoHeight)
               ctx.drawImage(photo, Math.round(bounds.left * scale), Math.round(bounds.top * scale), width, height, 0, 0, width, height)
               const { code, message, barcode: anchor } = await read(canvas)
               const barcode = locateInPhoto(anchor, bounds, crop)
               const source = barcode ? photo : canvas
               if (stopped) return
-              if (pause.current) { timer = setTimeout(tick, 120); return }
+              if (pause.current) return schedule(120)
               if (!code) {
                 if (lastCode) interval = 55
                 lastCode = ""
                 setMessage(message)
               } else if (lastCode !== code) {
-                interval = 55
+                activeUntil = started + 1100
+                interval = 32
                 retries = retryAfter = 0
                 const result = callbacks.current.onCapture(code, source, barcode, frameTime)
                 duplicate = Boolean(result.duplicate)
@@ -141,16 +159,19 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
                   }
                 } else {
                   const feedback = callbacks.current.onSample(code, source, barcode, frameTime)
-                  if (feedback) { interval = feedback.done ? 110 : 55; setMessage(feedback.message) }
+                  if (feedback) {
+                    if (!feedback.done) interval = 32
+                    setMessage(feedback.message)
+                  }
                 }
               }
             }
           } catch {
             if (!stopped) setMessage("当前画面识别失败，请移近价签或使用拍照。")
           }
-          if (!stopped) timer = setTimeout(tick, Math.max(30, interval - (performance.now() - started)))
+          schedule(interval - (performance.now() - started))
         }
-        await tick()
+        schedule(0)
       } catch (error) {
         stop(cameraErrorMessage(error))
       }
