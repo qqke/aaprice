@@ -45,3 +45,14 @@ test("software reader requires two scanlines even under a strong light gradient"
   assert.equal(hit?.rawValue, "4901234567894")
   assert.equal(hit.boundingBox.y, 373.5)
 })
+
+test("small price columns beside a wide JAN exclude diagonal codes and fine print under bars", () => {
+  const a = { x: 140, y: 527, width: 59, height: 17 }
+  const b = { x: 155, y: 555, width: 29, height: 17 }
+  const anchor = { x: .51, y: .5, width: .40 }
+  const pairs = lines => nearbyPricePairs(lines, 900, 1200, anchor)
+  assert.deepEqual(pairs([a, b]), [[a, b]])
+  assert.deepEqual(pairs([a, { ...b, x: 190 }]), [])
+  assert.deepEqual(pairs([{ ...a, x: 510, y: 700 }, { ...b, x: 515, y: 725 }]), [])
+  assert.deepEqual(pairs([a, { ...b, height: 9 }]), [])
+})

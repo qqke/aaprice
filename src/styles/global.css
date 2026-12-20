@@ -655,7 +655,7 @@ body:has([data-capture]) :is(.app-topbar,.app-nav,.admin-tabs,footer) { display:
 .capture-guide {
   position: absolute;
   inset: 16%;
-  border: 2px solid #bcffea;
+  border: 2px solid #bcffea99;
   border-radius: .85rem;
   box-shadow: 0 0 0 999px #0008;
   pointer-events: none;
@@ -672,7 +672,6 @@ body:has([data-capture]) :is(.app-topbar,.app-nav,.admin-tabs,footer) { display:
 }
 .capture-item { display: flex; justify-content: space-between; align-items: center; gap: .4rem; padding-inline: .75rem; min-height: var(--row); border-bottom: 1px solid #ffffff17; }
 .capture-item { width: 100%; text-align: left; }
-.capture-item:focus-visible { outline: 2px solid #a5f4dd; outline-offset: -3px; }
 .capture-history li:first-child .capture-item { background: #16453f; min-height: calc(var(--row) + .6rem); }
 .capture-item > span:first-child { font-size: clamp(.88rem,4.4vw,1.1rem); }
 .capture-item > span:last-child { font-size: .85rem; }

@@ -43,8 +43,11 @@ export async function verifyShelfStream(page) {
     next(0)
     const draw = setInterval(() => paint(i), 60)
     const media = canvas.captureStream(20)
+    const track = media.getVideoTracks()[0]
+    track.getCapabilities = () => ({ torch: true, focusMode: ["continuous"] })
+    track.applyConstraints = async ({ advanced }) => { Object.assign(window.shelfOptics, advanced[0]) }
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", { configurable: true, value: async () => media })
-    window.shelfOptics = { next, expected, reveal() { showPrice = true; paint(i) }, stop() { clearInterval(draw) } }
+    window.shelfOptics = { next, expected, hide() { showPrice = false }, reveal() { showPrice = true; paint(i) }, stop() { clearInterval(draw) } }
   })
   // Reveal the price after the first miss. The barcode never leaves the frame.
   await page.evaluate(() => {
@@ -57,6 +60,13 @@ export async function verifyShelfStream(page) {
   })
   await page.getByRole("button", { name: "连续扫描" }).click()
   await page.waitForFunction(() => document.querySelector(".capture-item strong.text-teal-200")?.textContent.includes("3,456"), {}, {timeout: 35000})
+  const capture = page.getByRole("region", { name: "连续录价" })
+  assert.equal(await page.evaluate(() => window.shelfOptics.focusMode), "continuous")
+  await capture.getByRole("button", { name: "开启补光灯" }).click()
+  assert.equal(await page.evaluate(() => window.shelfOptics.torch), true)
+  await capture.getByRole("button", { name: "关闭补光灯" }).click()
+  assert.equal(await page.evaluate(() => window.shelfOptics.torch), false)
+  assert.ok(await capture.evaluate(el => el.scrollWidth <= innerWidth && el.scrollHeight <= innerHeight))
   const started = performance.now()
   await page.evaluate(async () => {
     for (let n = 1; n <= 40; n++) {
@@ -68,7 +78,15 @@ export async function verifyShelfStream(page) {
   // Price on the left, smaller numerals, and an unrelated larger code on the right.
   await page.evaluate(() => window.shelfOptics.next(41))
   await page.waitForFunction(() => document.querySelector(".capture-item strong.text-teal-200")?.textContent.includes("7,884"), {}, { timeout: 15000 })
-  await page.getByRole("button", { name: "结束并复核" }).click()
+  // A missing amount must update its original row even after another JAN.
+  await page.evaluate(() => { window.shelfOptics.hide(); window.shelfOptics.next(42) })
+  await capture.getByRole("button", { name: /^去核对/ }).waitFor()
+  await page.evaluate(() => { window.shelfOptics.next(43); window.shelfOptics.reveal() })
+  const latest = capture.locator(".capture-history li:first-child .capture-item")
+  await latest.filter({ hasText: "¥8,100" }).waitFor()
+  await page.evaluate(() => window.shelfOptics.next(42))
+  await latest.filter({ hasText: "¥7,992" }).waitFor()
+  await capture.getByRole("button", { name: "结束并复核" }).click()
   await page.waitForFunction(() => !["processing","scanning"].includes(document.querySelector("[data-save-state]")?.dataset.saveState))
   const result = await page.evaluate(() => {
     window.shelfOptics.stop()
@@ -77,8 +95,8 @@ export async function verifyShelfStream(page) {
     return { scanned: codes.length, correct: codes.filter((input,i) => window.shelfOptics.expected.get(input.value) === prices[i].value).length,
       wrong: codes.flatMap((input,i) => window.shelfOptics.expected.get(input.value) === prices[i].value ? [] : [[input.value, prices[i].value]]) }
   })
-  assert.equal(result.scanned, 42, "every label must be captured exactly once")
+  assert.equal(result.scanned, 44, "every label must be captured exactly once")
   assert.deepEqual(result.wrong, [], "each captured barcode must have its own tax-inclusive price")
-  console.log("Shelf camera fixture:", result.correct - 2, "/ 40 changing labels correctly paired in",
+  console.log("Shelf camera fixture:", result.correct, "/ 44 labels paired including rescan. 40-label burst:",
     (elapsed / 1000).toFixed(1), "seconds after warm-up")
 }

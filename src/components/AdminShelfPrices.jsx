@@ -1,3 +1,4 @@
+import { createLivePriceQueue, needsLivePrice } from "@/lib/shelf-live-queue.mjs"
 import { openCaptureDraft } from "@/lib/capture-draft.mjs"
 import { createLiveBurst, packBurst, readBurst, readSnapshot, sharpness } from "@/lib/live-price.mjs"
 import { logDiagnostic } from "@/lib/logger.mjs"
@@ -116,11 +117,11 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const photoTarget = useRef({})
   const working = useRef(false)
   const [recentIds, setRecentIds] = useState([])
-  const [checking, setChecking] = useState(null)
+  const [checking, setChecking] = useState({})
   const burst = useRef(null)
   const layouts = useRef(new Map())
   const [cursor, setCursor] = useState(0)
-  const liveJobs = useRef({ count: 0, tail: Promise.resolve() })
+  const [liveJobs] = useState(() => createLivePriceQueue())
   useEffect(() => {
     if (!visible) {
       locationAttempt.current++
@@ -248,7 +249,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     locationAttempt.current++
     setLocating(false)
     manualStore.current = true
-    setChecking(null)
+    setChecking({})
     setRecentIds([])
     burst.current?.finish()
     setCameraStatus("")
@@ -319,49 +320,59 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       changeRows(items => items.map(row => {
         if (row.id !== id) return row
         const requestedRetake = original && original.price === row.price && original.priceRevision === row.priceRevision
-        if (row.priceEdited && !requestedRetake) return row
+        if (row.attempted || (row.priceEdited && !requestedRetake)) return row
         return { ...row, ...(price && { preview: undefined }), price: price || row.price, priceMessage: price ? "" : "未能确认含税价，请手填或补拍。" }
       }), false)
       return { retry: !price, message: price ? "请核对本行含税价格，可直接修改。" : "未能确认含税价，可以靠近补拍。" }
     } catch {
-      updateRow(id, { priceMessage: "OCR 暂不可用，请手填价格。" })
+      changeRows(items => items.map(row => row.id === id && !row.priceEdited && !row.attempted
+        ? { ...row, priceMessage: "OCR 暂不可用，请手填价格。" } : row), false)
       return { retry: false, message: "OCR 暂不可用，请在价格列手填。" }
     } finally { canvas.width = canvas.height = 0 }
   }
 
   function captureLive(code, image, barcode, frameTime) {
-    const jobs = liveJobs.current
     if (burst.current && !burst.current.closed && burst.current.row.code === code) {
       const feedback = sampleLive(code, image, barcode, frameTime)
       return { accepted: true, message: feedback?.message || "请保持平稳" }
     }
-    if (rows.current.reduce((bytes, item) => bytes + (item.preview?.size || 0), 0) >= 32 * 1024 * 1024)
-      return { accepted: false, message: "暂存图片已满，请停扫复核后继续。" }
-    if (jobs.count >= 12) return { accepted: false, message: "识别队列已满，请稍候再移动。" }
     const next = { ...newRow(selectedStore, code), live: true }
     const key = quoteKey(next)
-    const retry = key && (!index.current || index.current.has(key)) && rows.current.find(item =>
-      (!item.live || item.priceMessage) && !item.price && !item.priceEdited && !item.attempted &&
-      item.code === code && quoteKey(item) === key && !(item.candidates?.length > 1))
+    const existing = key && (!index.current || index.current.has(key))
+      ? rows.current.find(item => quoteKey(item) === key) : null
+    function remember(id) {
+      setRecentIds(ids => ids[0] === id ? ids : [id, ...ids.filter(other => other !== id)].slice(0, 10))
+    }
+    if (existing) {
+      remember(existing.id)
+      if (liveJobs.pending(existing.id)) {
+        // Stay eligible for a retry if the earlier job misses while this JAN is still in view.
+        return { accepted: true, message: "正在核对此条码的含税价…" }
+      }
+      if (!needsLivePrice(existing) || existing.candidates?.length > 1) {
+        return { accepted: true, duplicate: true, message: existing.price ? "已保留原价，继续扫下一件" : "请点条码核对含税价" }
+      }
+    }
+    if (liveJobs.full) return { accepted: false, message: "正在识别前几张，请将当前价签留在框内。" }
+    if (rows.current.reduce((bytes, item) => bytes + (item.preview?.size || 0), 0) >= 32 * 1024 * 1024)
+      return { accepted: false, message: "暂存图片已满，请停扫复核后继续。" }
+    const retry = existing
     const row = retry || next
     if (retry) updateRow(row.id, { live: true, priceMessage: "" })
-    else if (!appendScan(row)) {
-      const existing = rows.current.find(item => quoteKey(item) === key)
-      if (existing) setRecentIds(ids => [existing.id, ...ids.filter(id => id !== existing.id)].slice(0, 10))
-      return { accepted: true, duplicate: true, message: "已在清单中，未重复添加" }
+    else {
+      appendScan(row)
+      remember(row.id)
     }
-    setRecentIds(ids => [row.id, ...ids.filter(id => id !== row.id)].slice(0, 10))
     burst.current?.finish()
     const capture = createLiveBurst()
     capture.row = row
     burst.current = capture
     const { frames, ready } = capture
     try { sampleLive(code, image, barcode, frameTime) } catch { capture.finish() }
-    const immediate = !jobs.count
-    jobs.count++
+    const immediate = !liveJobs.count
     setBusy("scan")
-    const matches = item => item.id === row.id && item.code === code &&
-      item.store.id === row.store.id && !item.priceEdited && !item.attempted
+    const matches = item => needsLivePrice(item, row)
+    const eligible = () => active.current && rows.current.some(matches)
     // The active job owns its canvases until OCR finishes. Compress only
     // the review photo in parallel, never decode it back for this job.
     let settled = false
@@ -379,23 +390,23 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       if (preview) changeRows(items => items.map(item => matches(item) ? { ...item, preview } : item), false)
       else setDiskError("价签图片暂存失败，请及时核对。")
     }).catch(() => { if (active.current && !settled) setDiskError("价签图片暂存失败，请及时核对。") })
-    jobs.tail = jobs.tail.then(async () => {
+    void liveJobs.run(row.id, async enqueue => {
       if (!immediate) await prepared
-      if (!active.current || !rows.current.some(matches)) return
+      if (!eligible()) return
       const key = historyKey(row)
       let previous
       try { previous = Number(localStorage.getItem(key)) || undefined } catch {}
       let preferred = layouts.current.get(row.store.id)
-      const readFrame = async frame => {
-        if (!active.current) return { price: "" }
+      const readFrame = frame => enqueue(async () => {
+        if (!eligible()) return { price: "" }
         const evidence = {}
         const price = await readSnapshot(frame, image => readPrice(image, false, frame.barcode, evidence, preferred))
         if (evidence.layout) {
           preferred = evidence.layout
-          if (active.current && validShelfPrice(price)) setChecking({ id: row.id, price })
+          if (eligible() && validShelfPrice(price)) setChecking(values => ({ ...values, [row.id]: price }))
         }
         return { price, layout: evidence.layout }
-      }
+      })
       const result = await readBurst(immediate ? capture.stream() : frames, readFrame, previous)
       capture.finish()
       if (!active.current) return
@@ -418,13 +429,16 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     }).finally(() => {
       capture.finish()
       if (burst.current === capture) burst.current = null
-      if (active.current) setChecking(null)
+      if (active.current) setChecking(values => {
+        if (!(row.id in values)) return values
+        const { [row.id]: done, ...rest } = values
+        return rest
+      })
       for (const frame of frames) {
         if (frame.image) frame.image.width = frame.image.height = 0
         frame.blob = null
       }
-      jobs.count--
-      if (active.current && !jobs.count) setBusy("")
+      if (active.current && !liveJobs.count) setBusy("")
     })
     return { accepted: true, added: !retry, message: retry ? "正在补拍原记录，请稳住…" : "正在拍价签，请稳住片刻…" }
   }
@@ -574,7 +588,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   }, [deferredSave, queue, visible, busy, streaming])
 
   async function saveQueue(validOnly = false) {
-    if (working.current || liveJobs.current.count || streaming || busy) return
+    if (working.current || liveJobs.count || streaming || busy) return
     const source = validOnly ? readyShelfRows(rows.current) : rows.current
     if (shelfBatchState(source, busy, streaming).phase !== "ready") return
     if (!navigator.onLine) {
@@ -644,7 +658,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     value = value.normalize("NFKC").trim()
     if (/^\d{1,3}(,\d{3})+$/.test(value)) value = value.replaceAll(",", "")
     changeRows(items => items.map(row => row.id === id
-      ? { ...row, price: value, preview: validShelfPrice(value) ? undefined : row.preview, priceEdited: true, priceRevision: (row.priceRevision || 0) + 1, error: "" }
+      ? { ...row, price: value, preview: validShelfPrice(value) ? undefined : row.preview, priceEdited: true, priceMessage: "", priceRevision: (row.priceRevision || 0) + 1, error: "" }
       : row), false)
   }
 
@@ -654,10 +668,10 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     return <section data-capture="" aria-label="连续录价">
       <header className="flex min-w-0 items-center justify-between gap-2 px-1 py-1 text-sm">
         <span className="flex min-w-0 items-center gap-2"><Store className="size-4 shrink-0 text-teal-200" /><span className="truncate">{selectedStore?.name}</span></span>
-        <span className="shrink-0 text-xs tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {queue.filter(r => r.live && !r.price && !r.priceMessage).length} · 待复核 {reviews.length}</span>
+        <span className="shrink-0 text-xs tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {queue.filter(r => r.live && !r.price && !r.priceEdited && !r.priceMessage).length} · 待复核 {reviews.length}</span>
       </header>
       {diskError && <p role="alert">{diskError}</p>}
-      <ShelfStream recent={recent} checking={checking} onCapture={captureLive} onSample={sampleLive} onStop={(message, row) => {
+      <ShelfStream review={reviews[0]} recent={recent} checking={checking} onCapture={captureLive} onSample={sampleLive} onStop={(message, row) => {
         burst.current?.finish()
         setStreaming(false)
         setCameraStatus(message)
@@ -714,7 +728,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         <Button size="lg" variant="outline" disabled={!canCapture} onClick={() => openPhoto(galleryInput)}><Image />选照片</Button>
       </div>
       {cameraStatus && <p role="status" className="text-sm">{cameraStatus}</p>}
-      {busy === "scan" && liveJobs.current.count > 0 && <p role="status">正在核对剩余价签，请保持页面打开…</p>}
+      {busy === "scan" && liveJobs.count > 0 && <p role="status">正在核对剩余价签，可先手填价格。手填结果会保留。</p>}
       {busy === "scan" && status && <p role="status" className="text-sm text-primary">{status}</p>}
       {!busy && review && <ReviewPrice key={review.id} row={review} count={reviews.length}
         skip={() => setCursor((cursor + 1) % reviews.length)}

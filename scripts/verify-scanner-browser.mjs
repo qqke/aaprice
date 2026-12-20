@@ -66,11 +66,12 @@ export async function verifyScannerBrowser(page, origin, missingJan) {
   let enrichmentRequests = 0
   const countEnrichment = request => { if (request.url().startsWith("https://r.jina.ai/")) enrichmentRequests++ }
   page.on("request", countEnrichment)
-  let failBarcodeOnce = true
+  // Keep the simulated outage active through the automatic GET retry.
+  let failedRequests = 0
   await page.route("**/rest/v1/products?**", route => {
     const filter = new URL(route.request().url()).searchParams.get("barcode")
-    if (failBarcodeOnce && (filter === `eq.${missingJan}` || filter?.slice(4, -1).split(",").includes(missingJan))) {
-      failBarcodeOnce = false
+    if (failedRequests < 2 && (filter === `eq.${missingJan}` || filter?.slice(4, -1).split(",").includes(missingJan))) {
+      failedRequests++
       return route.abort("failed")
     }
     return route.fallback()
@@ -78,6 +79,7 @@ export async function verifyScannerBrowser(page, origin, missingJan) {
   await input.fill(missingJan)
   await input.press("Enter")
   await dialog.getByRole("alert").filter({ hasText: "网络连接失败" }).waitFor()
+  assert.equal(failedRequests, 2)
   assert.equal(await input.inputValue(), missingJan)
   assert.equal(await dialog.getByText(`正在查询 ${missingJan}…`, { exact: true }).count(), 0)
   await input.press("Enter")
@@ -148,19 +150,19 @@ export async function verifyScannerBrowser(page, origin, missingJan) {
   await page.evaluate(() => window.__scannerFixture.resolve())
   await page.waitForFunction(() => window.__scannerFixture.stops === 1)
   assert.equal(await dialog.locator("video").count(), 0, "late camera permission must not resurrect the camera after switching tasks")
-  await dialog.getByRole("checkbox", { name: "扫码后优先输入价格", exact: true }).check()
+  assert.equal(await dialog.getByRole("checkbox", { name: "扫码后优先输入价格" }).count(), 0)
   await input.fill("4511413405048")
   await input.press("Enter")
   await page.waitForURL(origin + "/product/?id=needle&scan=1&record=1#record-price")
   await page.getByText("匿名价格预览", { exact: true }).waitFor()
-  assert.match(await page.getByRole("link", { name: "登录查看报价", exact: true }).last().getAttribute("href"), /record%3D1/)
+  assert.match(await page.getByRole("link", { name: "登录收藏", exact: true }).last().getAttribute("href"), /record%3D1/)
   await page.goto(origin + "/scan/?jan=123")
   await dialog.getByRole("alert").filter({ hasText: "请输入 8 位" }).waitFor()
   assert.equal(await input.inputValue(), "123")
   assert.equal(await dialog.locator("video").count(), 0)
   assert.equal(await page.evaluate(() => window.__scannerFixture.requests), 0, "JAN handoff must not request the camera")
-  assert.equal(await dialog.getByRole("checkbox", { name: "扫码后优先输入价格", exact: true }).isChecked(), true)
-  await dialog.getByRole("checkbox", { name: "扫码后优先输入价格", exact: true }).uncheck()
+  // Anonymous scanning respects the last preference saved while signed in.
+  await page.evaluate(() => localStorage.setItem("aprice:scan-price-first", "0"))
 
   await page.goto(origin + "/scan/")
   await dialog.getByText(/相机权限未开启/).waitFor()

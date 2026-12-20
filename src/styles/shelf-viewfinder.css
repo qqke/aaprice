@@ -1,0 +1,22 @@
+.capture-guide i {
+  position: absolute;
+  inset: -2px auto auto -2px;
+  width: 28px;
+  height: 28px;
+  border: solid #74f7ce;
+  border-width: 4px 0 0 4px;
+  border-radius: 16px 0 0;
+}
+.capture-guide i:nth-child(2) { inset: -2px -2px auto auto; transform: rotate(90deg); }
+.capture-guide i:nth-child(3) { inset: auto -2px -2px auto; transform: rotate(180deg); }
+.capture-guide i:nth-child(4) { inset: auto auto -2px -2px; transform: rotate(270deg); }
+
+.capture-summary { min-height: 2.5rem; }
+.capture-review { min-height: 2.5rem; padding-inline: .4rem; font-size: .875rem; font-weight: 600; color: #ffd887; }
+.capture-controls button[aria-label][aria-pressed="true"] { background: #fff1b5; color: #193436; }
+.capture-camera button:focus-visible { outline: 2px solid white; outline-offset: -3px; }
+
+@media (max-height: 650px) {
+  .capture-camera { gap: .25rem; }
+  .capture-summary, .capture-review { min-height: 2.25rem; }
+}

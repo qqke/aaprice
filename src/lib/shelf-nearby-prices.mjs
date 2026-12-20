@@ -17,7 +17,15 @@ export function nearbyPricePairs(lines, width, height, barcode) {
   for (const [i, a] of regions.entries()) {
     for (const b of regions.slice(i + 1)) {
       const h = Math.max(a.height, b.height)
-      if (Math.min(a.height, b.height) < h * .28 || h < span * .07) continue
+      if (Math.min(a.height, b.height) < h * .28) continue
+      // Small, equally sized prices printed in a column next to a wide JAN.
+      // Exclude fine print under the bars and unrelated diagonal numbers.
+      if (h < span * .07) {
+        const beside = Math.max(a.x + a.width, b.x + b.width) <= left || Math.min(a.x, b.x) >= right
+        const overlap = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+        if (!beside || h < span * .04 || Math.min(a.height, b.height) < h * .72 ||
+            overlap < .5 * Math.min(a.width, b.width) || Math.abs(a.y - b.y) < h * .85) continue
+      }
       const gapX = Math.max(a.x - b.x - b.width, b.x - a.x - a.width)
       const gapY = Math.max(a.y - b.y - b.height, b.y - a.y - a.height)
       if (gapX > h * 1.6 || gapY > h * 1.8 || (gapX > 0 && gapY > 0)) continue
@@ -51,15 +59,31 @@ export async function readNearbyPrices(worker, canvas, barcode, guide) {
   const pairs = nearbyPricePairs(lines, canvas.width, canvas.height, barcode)
   const candidates = [...new Set(pairs.flat())]
   if (!pairs.length || candidates.length > 6) return ""
+  // Downsampling can join two small digits into a single wide shape.
+  // Recover the ends of the line from the original, staying inside the guide
+  // and on the same side of the barcode. Keep the original keys for pairing.
+  const crops = candidates.map(line => {
+    if (line.height >= barcode.width * canvas.width * .07 ||
+        (line.x < (barcode.x + barcode.width) * canvas.width && line.x + line.width > barcode.x * canvas.width)) return line
+    const pad = line.height * 1.9
+    const left = line.x < barcode.x * canvas.width
+    const x = Math.max(line.x - pad, (guide?.x ?? 0) * canvas.width,
+      left ? 0 : (barcode.x + barcode.width) * canvas.width)
+    const right = Math.min(line.x + line.width + pad, guide ? (guide.x + guide.width) * canvas.width : canvas.width,
+      left ? barcode.x * canvas.width : canvas.width)
+    const y = Math.max(line.y - 1, (guide?.y ?? 0) * canvas.height)
+    const bottom = Math.min(line.y + line.height + 1, guide ? (guide.y + guide.height) * canvas.height : canvas.height)
+    return { x, y, width: right - x, height: bottom - y }
+  })
   const sheet = document.createElement("canvas")
   const slot = 88
-  sheet.width = 20 + Math.ceil(Math.max(...candidates.map(line => line.width * Math.min(4, 52 / line.height))))
+  sheet.width = 20 + Math.ceil(Math.max(...crops.map(line => line.width * Math.min(4, 52 / line.height))))
   sheet.height = slot * candidates.length
   try {
     const context = sheet.getContext("2d", { alpha: false })
     context.fillStyle = "white"
     context.fillRect(0, 0, sheet.width, sheet.height)
-    candidates.forEach((line, index) => {
+    crops.forEach((line, index) => {
       const crop = makeAmountLineImage(canvas, line)
       context.drawImage(crop, 0, index * slot + 8)
       crop.width = crop.height = 0

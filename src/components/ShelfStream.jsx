@@ -1,9 +1,10 @@
+import "@/styles/shelf-viewfinder.css"
 import { useEffect, useRef, useState } from "react"
 import { cameraErrorMessage, getBarcodeCrop } from "@/lib/barcode-scanner.mjs"
 import { captureBounds, locateInPhoto } from "@/lib/live-price.mjs"
 import { createShelfReader } from "@/lib/admin-shelf-scan.mjs"
 
-export default function ShelfStream({ recent, checking, onCapture, onSample, onStop }) {
+export default function ShelfStream({ recent, review, checking, onCapture, onSample, onStop }) {
   const list = useRef(null)
   const newest = recent[0]?.id
   useEffect(() => { list.current.scrollTop = 0 }, [newest])
@@ -12,11 +13,25 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
   const [paused, setPaused] = useState(false)
   const pause = useRef(false)
   const [torch, setTorch] = useState(null)
+  const [switching, setSwitching] = useState(false)
   const videoRef = useRef(null)
   const guideRef = useRef(null)
   const callbacks = useRef({ onCapture, onSample, onStop, recent })
   callbacks.current = { onCapture, onSample, onStop, recent }
   const [message, setMessage] = useState("正在启动后置相机…")
+
+  async function toggleTorch() {
+    const track = videoRef.current?.srcObject?.getVideoTracks()[0]
+    if (!track || switching) return
+    setSwitching(true)
+    try {
+      await track.applyConstraints({ advanced: [{ torch: !torch }] })
+      const actual = track.getSettings?.().torch ?? !torch
+      setTorch(actual)
+      if (actual === torch) setMessage("此设备未能切换补光灯")
+    } catch { setMessage("此设备无法控制补光灯") }
+    finally { setSwitching(false) }
+  }
 
   useEffect(() => {
     const video = videoRef.current
@@ -62,7 +77,7 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
         const track = stream.getVideoTracks()[0]
         let caps
         try { caps = track?.getCapabilities?.() } catch { /* Camera can still stream. */ }
-        if (caps?.torch) setTorch(false)
+        if (caps?.torch) setTorch(Boolean(track.getSettings?.().torch))
         if (caps?.focusMode?.includes("continuous")) {
           try { await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }) } catch {}
         }
@@ -151,7 +166,7 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
   return <div className="capture-camera">
     <div className="capture-stage">
       <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 size-full object-cover" aria-label="连续扫描相机" />
-      <div ref={guideRef} className="capture-guide" data-wide={wide} />
+      <div ref={guideRef} className="capture-guide" data-wide={wide} aria-hidden="true"><i /><i /><i /><i /></div>
       {(!newest || paused) && <span className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white">{paused ? "已暂停" : "对准一张价签 · 条码和价格都入框"}</span>}
     </div>
     <section aria-label="本轮最近扫描" className="min-w-0 shrink-0">
@@ -159,7 +174,7 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
         {!recent.length && <li className="grid h-full place-items-center text-sm text-white/70">扫到条码后，在这里查看含税价</li>}
         {recent.map((row, i) => {
           const candidate = row.priceMessage ? row.candidates?.length === 1 && row.candidates[0]
-            : checking?.id === row.id && checking.price
+            : checking[row.id]
           const yen = amount => "¥" + Number(amount).toLocaleString("ja-JP")
           return <li key={row.id} data-id={row.id}>
             <button type="button" className="capture-item" aria-label={"停止并核对条码 " + row.code}
@@ -174,8 +189,10 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
           </li>
         })}
       </ol>
-      <div className="mt-1 flex items-center justify-between gap-1 px-1 text-xs text-white/70">
-        <span>含税价 · 点条码复核</span>
+      <div className="capture-summary flex items-center justify-between gap-1 px-1 text-xs text-white/70">
+        {review ? <button type="button" className="capture-review" onClick={() => onStop("请确认待复核的含税价。", review)}>
+          去核对 · 尾号 {review.code.slice(-4)} ›
+        </button> : <span>含税价 · 点条码复核</span>}
         <span className="tabular-nums">{pace ? pace.count + " 件 · " + pace.rate + " 件/分" : "等待扫码"}</span>
       </div>
     </section>
@@ -183,10 +200,8 @@ export default function ShelfStream({ recent, checking, onCapture, onSample, onS
     <div className="capture-controls">
       <button type="button" aria-pressed={wide} onClick={() => setWide(value => !value)}>{wide ? "缩小框" : "放大框"}</button>
       <button type="button" onClick={() => { pause.current = !paused; setPaused(!paused) }}>{paused ? "继续" : "暂停"}</button>
-      {torch !== null && <button type="button" aria-pressed={torch} onClick={async () => {
-        try { await videoRef.current.srcObject.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: !torch }] }); setTorch(!torch) }
-        catch { setMessage("此设备无法控制补光灯") }
-      }}>{torch ? "关灯" : "补光"}</button>}
+      {torch !== null && <button type="button" disabled={switching} aria-pressed={torch} aria-label={torch ? "关闭补光灯" : "开启补光灯"}
+        onClick={toggleTorch}>{torch ? "关灯" : "补光"}</button>}
       <button type="button" onClick={() => onStop("已停止扫描，可以核对并保存。")}>结束并复核</button>
     </div>
   </div>

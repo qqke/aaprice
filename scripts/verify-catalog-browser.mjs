@@ -146,7 +146,9 @@ try {
     if (accountFixtures && table === "fetch_favorite_price_changes") return route.fulfill({ json: { days: 7, items: [] } })
     if (accountFixtures && table === "fetch_my_price_alerts") return route.fulfill({ json: [{ product_id: "needle", target_price_yen: 300, is_active: true }] })
     if (url.pathname.endsWith("/fetch_product_prices")) { priceQueries++; return route.fulfill({ status: 410 }) }
-    if (table === "public_store_quotes") { return route.fulfill({ json: [
+    if (table === "public_store_quotes") {
+      if (failPreview) return route.fulfill({ status: 503, json: { message: "quotes unavailable" } })
+      return route.fulfill({ json: emptyPreview ? [] : [
       { store_id: "unknown", price_yen: 100, distance_km: null, collected_at: new Date().toISOString(), stores: { name: "未知坐标店", address: "东京某街道", lat: null, lng: null } },
       { store_id: "physical", price_yen: 200, distance_km: 1, collected_at: new Date().toISOString(), stores: { name: "附近实体店", lat: 35.71, lng: 139.7 } },
       { store_id: "sundrug-00000", price_yen: 90, distance_km: 0, collected_at: new Date().toISOString(), stores: { name: "官方在线商店", lat: 35.7, lng: 139.7 } },
@@ -186,10 +188,13 @@ try {
   assert.notEqual(await page.locator("#catalog article h3").first().innerText(), "商品 0")
   await page.getByRole("slider", { name: "最高预算" }).press("Home")
   await page.getByRole("heading", { name: "商品 0", exact: true }).waitFor({ state: "hidden" })
-  await page.getByRole("button", { name: "查看结果", exact: true }).press("Enter")
+  await page.getByRole("button", { name: /^查看\s*\d+\s*件商品$/ }).press("Enter")
   assert.equal(await filterToggle.getAttribute("aria-expanded"), "false")
   assert.equal(await filterToggle.evaluate(element => element === document.activeElement), true)
-  await page.getByRole("button", { name: "重置条件", exact: true }).click()
+  await filterToggle.click()
+  await page.getByRole("button", { name: "重置", exact: true }).click()
+  await page.getByRole("button", { name: /^查看\s*\d+\s*件商品$/ }).click()
+  await page.getByRole("group", { name: "已选条件" }).waitFor({ state: "hidden" })
   await page.setViewportSize(initialViewport)
   const pagingRequest = page.waitForRequest(req => req.url().includes("fetch_public_ranked_products") && req.postDataJSON()?.payload?.offset > 0)
   await page.getByRole("button", { name: "加载更多商品", exact: true }).click()
@@ -214,8 +219,8 @@ try {
   await page.getByText("匿名价格预览", { exact: true }).waitFor()
   emptyPreview = true
   await page.reload()
-  await page.getByRole("heading", { name: "暂无近期价格预览" }).waitFor()
-  assert.match(await page.locator("main").innerText(), /查询也可能暂无结果/)
+  await page.getByText(/暂无近期报价。看到店内价格时/).waitFor()
+  assert.equal(await page.locator(".quote-summary").count(), 0)
   emptyPreview = false
   commercialEnabled = true
   await page.setViewportSize({ width: 375, height: 400 })
@@ -235,11 +240,11 @@ try {
   await page.evaluate(() => localStorage.setItem("aprice:compare-selection", JSON.stringify(["p0", "p1"])))
   await page.reload()
   await page.locator("#catalog article").nth(29).waitFor()
-  await page.getByRole("button", { name: "查看清单" }).waitFor()
+  await page.getByRole("button", { name: "查看比价" }).waitFor()
   await page.waitForTimeout(200)
   assert.equal(exposures.length, 1, "offers loaded for a closed comparison must not count")
   await page.setViewportSize({ width: 1440, height: 950 })
-  await page.getByRole("button", { name: "查看清单" }).click()
+  await page.getByRole("button", { name: "查看比价" }).click()
   await page.getByRole("dialog").getByRole("button", { name: "合作购买", exact: true }).first().waitFor()
   await page.waitForTimeout(200)
   assert.equal(exposures.filter(item => item.source === "compare").length, 2, "only visible desktop buttons count, not hidden mobile copies")
@@ -304,14 +309,14 @@ try {
   await page.getByRole("button", { name: "注册", exact: true }).click()
   await page.waitForURL(origin + returnTo)
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.getByText("近期参考价", { exact: true }).waitFor()
+  await page.getByText("门店最低价", { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), true, "ergonomic checks must use touch input")
   assert.equal(priceQueries, 0, "no retired metering API calls")
   assert.equal(await page.locator("#record-price").getAttribute("open"), null)
   for (const width of [320, 375, 390]) {
     await page.setViewportSize({ width, height: 844 })
     const actions = page.locator(".product-mobile-actions")
-    const query = await actions.getByRole("button", { name: "免费查询报价", exact: true }).boundingBox()
+    const query = await actions.getByRole("link", { name: /门店/ }).boundingBox()
     const favorite = await actions.getByRole("button", { name: "收藏商品", exact: true }).boundingBox()
     assert.ok(query.width >= 200 && query.height >= 48, `${width}: main action must remain wide and touchable`)
     assert.ok(favorite.width >= 48 && favorite.height >= 48)
@@ -320,17 +325,15 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 })
   await page.screenshot({ path: "artifacts/commercial-audit/product-simplified.png" })
-  await page.getByRole("button", { name: "收藏商品", exact: true }).click()
-  await page.getByRole("button", { name: "取消收藏商品", exact: true }).waitFor()
-  assert.equal(await page.getByRole("button", { name: "取消收藏商品", exact: true }).getAttribute("aria-pressed"), "true")
-  await page.getByRole("button", { name: "取消收藏商品", exact: true }).click()
-  await page.getByRole("button", { name: "收藏商品", exact: true }).waitFor()
+  const favoriteToggle = pressed => page.getByRole("button", { name: "收藏商品", exact: true, pressed })
+  await favoriteToggle(false).click()
+  await favoriteToggle(true).click()
+  await favoriteToggle(false).waitFor()
   await page.evaluate(() => sessionStorage.setItem("aprice:location", JSON.stringify({ lat: 35.7, lng: 139.7, savedAt: Date.now() })))
   // Let the pre-reload debounced search settle before measuring the next document.
   await page.getByRole("option", { name: /默认门店/ }).waitFor({ state: "attached" })
   storeCalls.length = 0
   await page.reload()
-  await page.getByRole("button", { name: "免费查询报价", exact: true }).first().click()
   await page.getByRole("heading", { name: "未知坐标店", exact: true }).waitFor()
   const priceSection = page.locator("#store-prices")
   const unknownStore = priceSection.locator(".divide-y > div").filter({ has: page.getByRole("heading", { name: "未知坐标店", exact: true }) })
@@ -363,7 +366,7 @@ try {
   assert.equal(await page.getByLabel("门店", { exact: true }).inputValue(), "remote-store")
   failStoreSearch = true
   await storeInput.fill("retry-store")
-  await page.getByRole("alert").filter({ hasText: "门店查询暂不可用" }).waitFor()
+  await page.getByRole("alert").filter({ hasText: "服务暂时不可用，请稍后重试。" }).waitFor()
   failStoreSearch = false
   await page.getByRole("button", { name: "重试门店搜索", exact: true }).click()
   await page.getByRole("option", { name: /目录外门店/ }).waitFor({ state: "attached" })
@@ -434,21 +437,21 @@ try {
   await page.getByRole("heading", { name: "价签快速录价" }).waitFor()
   await page.getByText(/可从已加载的门店中手动选择/).waitFor()
   assert.equal(telemetryLoads, 0, "the cold shelf workbench must not request business metrics")
-  assert.equal(await adminNav.getByRole("tab", { name: "快速录价" }).getAttribute("aria-selected"), "true")
+  assert.equal(await adminNav.getByRole("tab", { name: "采集" }).getAttribute("aria-selected"), "true")
   assert.ok(await adminNav.evaluate(nav => nav.scrollWidth === nav.clientWidth), "all admin tabs fit on mobile")
-  await adminNav.getByRole("tab", { name: "快速录价" }).focus()
+  await adminNav.getByRole("tab", { name: "采集" }).focus()
   await page.keyboard.press("ArrowRight")
   assert.equal(new URL(page.url()).hash, "#review")
   await page.goBack()
   await page.getByRole("heading", { name: "价签快速录价" }).waitFor()
-  await adminNav.getByRole("tab", { name: "商品", exact: true }).click()
+  await adminNav.getByRole("tab", { name: "管理", exact: true }).click()
   await page.getByRole("button", { name: "展开表单" }).waitFor()
   await page.reload()
   await page.getByRole("heading", { name: "商品库" }).waitFor()
   assert.equal(await page.getByRole("button", { name: "展开表单" }).getAttribute("aria-expanded"), "false")
   await page.getByRole("button", { name: "编辑 搜索匹配商品", exact: true }).click()
   await page.waitForFunction(() => document.activeElement?.closest("#admin-form-products"))
-  await adminNav.getByRole("tab", { name: "审核", exact: true }).click()
+  await adminNav.getByRole("tab", { name: "复核", exact: true }).click()
   await page.getByRole("button", { name: "完善资料", exact: true }).click()
   await page.getByRole("heading", { name: "完善商品资料", exact: true }).waitFor()
   assert.equal(await page.getByLabel("JAN 码", { exact: true }).isDisabled(), true)
@@ -456,9 +459,9 @@ try {
   await page.getByRole("button", { name: "保存", exact: true }).click()
   await page.getByText("商品已保存。", { exact: true }).waitFor()
   assert.equal(stubCompleted, true)
-  await page.getByRole("tab", { name: "审核", exact: true }).click()
+  await page.getByRole("tab", { name: "复核", exact: true }).click()
   await page.getByText("没有待审核商品。", { exact: true }).waitFor()
-  await page.getByRole("tab", { name: "快速录价" }).click()
+  await page.getByRole("tab", { name: "采集" }).click()
   const batchSave = page.getByRole("button", { name: "全部保存" })
   await page.locator('[data-save-state="empty"]').waitFor()
   assert.ok(await batchSave.isDisabled())
@@ -471,15 +474,19 @@ try {
   await shop.selectOption("default-store")
   await page.getByText(/^相机权限未开启/).waitFor()
   assert.ok(await scanButton.isEnabled())
-  await adminNav.getByRole("tab", { name: "业务" }).click()
+  await adminNav.getByRole("tab", { name: "管理" }).click()
+  await page.getByRole("navigation", { name: "数据管理" }).getByRole("button", { name: "业务" }).click()
   await page.getByText("未加载：使用统计", { exact: true }).click()
-  await page.getByText("使用统计：统计服务暂不可用", { exact: true }).waitFor()
+  await page.getByText("使用统计：服务暂时不可用，请稍后重试。", { exact: true }).waitFor()
   failAdminTelemetry = false
   const beforeRetry = storeCalls.length
   await page.getByRole("button", { name: "重试未加载的数据" }).click()
   await page.getByText("未加载：使用统计", { exact: true }).waitFor({ state: "detached" })
   assert.equal(storeCalls.length, beforeRetry, "retry only the failed resource")
-  await adminNav.getByRole("tab", { name: "快速录价" }).click()
+  // Wait for the newly enabled query, not the previous tab's stale error.
+  const failedSearch = page.waitForResponse(res => res.url().endsWith("search_public_stores") && res.status() === 503)
+  await adminNav.getByRole("tab", { name: "采集" }).click()
+  await failedSearch
   const retryStoreSearch = page.getByRole("button", { name: "重试门店搜索" })
   await retryStoreSearch.waitFor()
   failShelfStores = false
@@ -586,7 +593,7 @@ try {
   assert.ok(csv.includes(shelfLedger.get(shelfCode(2)).id), "include verified unlisted product")
   assert.ok(!csv.includes(shelfLedger.get(shelfCode(0)).id), "omit an unacknowledged write")
   await page.reload()
-  const shelfTab = page.getByRole("tab", { name: "快速录价" })
+  const shelfTab = page.getByRole("tab", { name: "采集" })
   try { await shelfTab.click() }
   catch (error) { throw new Error("Shelf reload: " + (await page.locator("body").innerText()).slice(0, 900) + " " + JSON.stringify(errors), { cause: error }) }
   await page.getByLabel("第 2 行价格", { exact: true }).fill("3600")
@@ -627,7 +634,7 @@ try {
       await page.addInitScript(value => localStorage.setItem("theme", value), theme)
       await page.goto(origin)
       await page.locator("#catalog article").nth(29).waitFor()
-      await page.getByRole("button", { name: "更新当前位置", exact: true }).waitFor()
+      await page.getByRole("button", { name: /筛选与排序/ }).waitFor()
       await page.waitForTimeout(500)
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}/${theme} overflow`)
       await page.screenshot({ path: `artifacts/commercial-audit/${width}-${theme}-home.png` })
