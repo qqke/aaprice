@@ -88,7 +88,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
 
   const stopCamera = () => {
     scanEpochRef.current++
-    if (frameRef.current) cancelAnimationFrame(frameRef.current)
+    frameRef.current?.()
     frameRef.current = null
     streamRef.current?.getTracks().forEach((track) => track.stop())
     streamRef.current = null
@@ -330,41 +330,67 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
     setCameraStarting(true)
     setStatus("正在启动相机…")
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      })
       if (!openRef.current || epoch !== scanEpochRef.current || !videoRef.current) { stream.getTracks().forEach((track) => track.stop()); return }
       streamRef.current = stream
       videoRef.current.srcObject = stream
       await videoRef.current.play()
       if (!openRef.current || streamRef.current !== stream) return
       setScanning(true)
-      try { setTorchAvailable(Boolean(stream.getVideoTracks()[0]?.getCapabilities?.().torch)) } catch {}
+      const track = stream.getVideoTracks()[0]
+      try {
+        const caps = track?.getCapabilities?.()
+        setTorchAvailable(Boolean(caps?.torch))
+        if (caps?.focusMode?.includes("continuous")) {
+          await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] })
+        }
+      } catch { /* Some cameras advertise focus controls but reject changes. */ }
+      if (!openRef.current || streamRef.current !== stream) return
       setStatus("正在加载条码识别…")
-      const detector = await createBarcodeScanner()
+      const detector = await createBarcodeScanner({ live: true })
       if (!openRef.current || streamRef.current !== stream) return
       if (enableOcr) void prepareOcr().catch(() => {})
       const snapshot = document.createElement("canvas")
       let lastBarcode = ""
-      let lastDetection = 0
+      const video = videoRef.current
+      const ctx = snapshot.getContext("2d", { willReadFrequently: true })
+      let lastDetection = -Infinity
+      const started = performance.now()
+      const schedule = () => {
+        if (!openRef.current || streamRef.current !== stream) return
+        if (video.requestVideoFrameCallback) {
+          const id = video.requestVideoFrameCallback(scan)
+          frameRef.current = () => video.cancelVideoFrameCallback(id)
+        } else {
+          const id = requestAnimationFrame(scan)
+          frameRef.current = () => cancelAnimationFrame(id)
+        }
+      }
       setStatus("正在寻找条码，请将条码放入取景框。")
       const scan = async (now) => {
         if (!openRef.current || streamRef.current !== stream) return
-        if (scanBusyRef.current || saveBusyRef.current || pendingProductRef.current || now - lastDetection < 200) {
-          frameRef.current = requestAnimationFrame(scan)
+        const interval = now - started < 2000 ? 85 : 150
+        if (scanBusyRef.current || saveBusyRef.current || pendingProductRef.current || now - lastDetection < interval) {
+          schedule()
           return
         }
         lastDetection = now
         try {
-          const video = videoRef.current
-          if (!video || !video.videoWidth || !video.videoHeight) {
-            if (openRef.current && streamRef.current === stream) frameRef.current = requestAnimationFrame(scan)
+          if (!video.videoWidth || !video.videoHeight) {
+            schedule()
             return
           }
           const crop = !enableOcr && stageRef.current && viewfinderRef.current && getBarcodeCrop(video.videoWidth, video.videoHeight,
             stageRef.current.getBoundingClientRect(), viewfinderRef.current.getBoundingClientRect())
-          snapshot.width = crop ? crop.width : video.videoWidth
-          snapshot.height = crop ? crop.height : video.videoHeight
-          if (crop) snapshot.getContext("2d").drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, snapshot.width, snapshot.height)
-          else snapshot.getContext("2d").drawImage(video, 0, 0)
+          const width = crop?.width ?? video.videoWidth
+          const height = crop?.height ?? video.videoHeight
+          if (snapshot.width !== width) snapshot.width = width
+          if (snapshot.height !== height) snapshot.height = height
+          if (crop) ctx.drawImage(video, crop.x, crop.y, width, height, 0, 0, width, height)
+          else ctx.drawImage(video, 0, 0)
           const result = await detector.detect(snapshot)
           if (!openRef.current || streamRef.current !== stream) return
           if (!result.some((item) => item.rawValue === lastBarcode)) lastBarcode = ""
@@ -375,9 +401,10 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
             await lookupRef.current(lastBarcode, result[0].boundingBox, snapshot)
           }
         } catch {}
-        if (openRef.current && streamRef.current === stream) frameRef.current = requestAnimationFrame(scan)
+        schedule()
       }
-      frameRef.current = requestAnimationFrame(scan)
+      // play() can resolve after the first frame has already been presented.
+      void scan(performance.now())
     } catch (error) {
       if (!openRef.current || epoch !== scanEpochRef.current) return
       stopCamera()

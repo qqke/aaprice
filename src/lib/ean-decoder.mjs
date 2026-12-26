@@ -57,7 +57,7 @@ function isGuard(runs, idx, count, expectedUnit) {
   return min >= expectedUnit * 0.35 && max <= expectedUnit * 2.1 && max <= min * 2.8
 }
 
-function tryDecodeRuns(runs, starts, width, y) {
+function tryDecodeRuns(runs, starts, width, y, rescue) {
   // Check EAN-13 (59 runs) and EAN-8 (43 runs) from each candidate start-guard run index.
   for (let i = 0; i + 43 <= runs.length; i += 2) {
     const startUnit = (runs[i] + runs[i + 1] + runs[i + 2]) / 3
@@ -72,6 +72,11 @@ function tryDecodeRuns(runs, starts, width, y) {
       const endIdx = i + totalRuns
       if (endIdx < runs.length && runs[endIdx] < startUnit * 3.0) continue
 
+      // Sharpening can create a false short EAN inside a longer code.
+      // Only recover full, unclipped JAN-13 symbols at camera resolution.
+      if (rescue && (digitCount !== 12 || starts[endIdx] - starts[i] < 190 ||
+          starts[i] < 3 * startUnit || width - starts[endIdx] < 3 * startUnit)) continue
+
       const half = digitCount / 2
       const centerIdx = i + 3 + half * 4
       const endGuardIdx = endIdx - 3
@@ -80,6 +85,15 @@ function tryDecodeRuns(runs, starts, width, y) {
       if (actualWidth < expectedTotalWidth * 0.55 || actualWidth > expectedTotalWidth * 1.65) continue
 
       const unit = actualWidth / (digitCount === 12 ? 95 : 67)
+      // A partial EAN-13 can look like a checksum-valid EAN-8. Its five
+      // middle runs must also span five modules, not part of a digit.
+      if (digitCount === 8) {
+        if (Math.abs(starts[centerIdx + 5] - starts[centerIdx] - 5 * unit) > 1.25 * unit) continue
+        // Interior digit gaps can be four modules wide. A real quiet zone
+        // must be wider when the image contains ink on that side.
+        if ((i > 0 && runs[i - 1] < 4.5 * unit) ||
+            (endIdx < runs.length - 1 && runs[endIdx] < 4.5 * unit)) continue
+      }
       if (!isGuard(runs, centerIdx, 5, unit) || !isGuard(runs, endGuardIdx, 3, unit)) continue
 
       let leftDigits = ""
@@ -128,27 +142,20 @@ function tryDecodeRuns(runs, starts, width, y) {
   return null
 }
 
-function scanRow(luma, width, y) {
-  let min = 255, max = 0
-  for (let x = 0; x < width; x++) {
-    const v = luma[x]
-    if (v < min) min = v
-    if (v > max) max = v
-  }
-  if (max - min < 28) return null
-  const threshold = (min + max) * 0.5
-
-  const runs = []
-  const starts = []
+function scanRow(luma, width, y, threshold, { runs, starts }, fractional = false) {
+  runs.length = starts.length = 0
   let currentDark = luma[0] < threshold
   let runStart = 0
   for (let x = 1; x < width; x++) {
     const dark = luma[x] < threshold
     if (dark !== currentDark) {
-      runs.push(x - runStart)
+      // A two-pixel module can lose half its width to integer rounding.
+      // Interpolate crossings only on the signed, sharpened signal.
+      const edge = fractional ? x - .5 + (threshold - luma[x - 1]) / (luma[x] - luma[x - 1]) : x
+      runs.push(edge - runStart)
       starts.push(runStart)
       currentDark = dark
-      runStart = x
+      runStart = edge
     }
   }
   runs.push(width - runStart)
@@ -161,7 +168,7 @@ function scanRow(luma, width, y) {
   const firstDark = luma[0] < threshold ? 0 : 1
   const fwdRuns = firstDark === 0 ? runs : runs.slice(1)
   const fwdStarts = firstDark === 0 ? starts : starts.slice(1)
-  const forward = tryDecodeRuns(fwdRuns, fwdStarts, width, y)
+  const forward = tryDecodeRuns(fwdRuns, fwdStarts, width, y, fractional)
   if (forward) return forward
 
   // Reverse scan (180-degree rotated barcode)
@@ -172,7 +179,7 @@ function scanRow(luma, width, y) {
   const lastDark = (runs.length % 2 === 1 ? (luma[0] < threshold) : !(luma[0] < threshold))
   const revSliceRuns = lastDark ? revRuns : revRuns.slice(1)
   const revSliceStarts = lastDark ? revStarts : revStarts.slice(1)
-  const reversed = tryDecodeRuns(revSliceRuns, revSliceStarts, width, y)
+  const reversed = tryDecodeRuns(revSliceRuns, revSliceStarts, width, y, fractional)
   if (reversed) {
     reversed.boundingBox.x = Math.max(0, width - reversed.boundingBox.x - reversed.boundingBox.width)
     return reversed
@@ -191,8 +198,9 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
   const ctx = canvas.getContext?.("2d", { willReadFrequently: true }) || canvas.getContext?.("2d")
   if (!ctx) return []
   const data = ctx.getImageData(0, 0, width, height).data
+  const scratch = { runs: [], starts: [] }
   const luma = new Uint8Array(width)
-  const adjusted = new Uint8Array(width)
+  const adjusted = new Float32Array(width)
   const sums = new Uint32Array(width + 1)
   const radius = Math.max(12, Math.round(width / 36))
 
@@ -207,21 +215,34 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
 
   let previous
   for (const y of rows) {
-    let identical = y !== rows[0]
+    let identical = y !== rows[0], low = 255, high = 0
     for (let i = 0, p = y * width * 4; i < width; i++, p += 4) {
       const value = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8
       if (value !== luma[i]) identical = false
       luma[i] = value
+      if (value < low) low = value
+      if (value > high) high = value
     }
-    let match = identical ? previous : scanRow(luma, width, y)
+    // The local threshold needs more than five levels of contrast too.
+    if (high - low <= 5) { previous = null; continue }
+    let match = identical ? previous : null
+    if (!identical && high - low >= 28) match = scanRow(luma, width, y, (high + low) / 2, scratch)
     if (!identical && !match) {
       // Adapt the threshold along the row for labels partly in shadow.
       for (let x = 0; x < width; x++) sums[x + 1] = sums[x] + luma[x]
       for (let x = 0; x < width; x++) {
         const left = Math.max(0, x - radius), right = Math.min(width, x + radius + 1)
-        adjusted[x] = (luma[x] + 5) * (right - left) < sums[right] - sums[left] ? 0 : 255
+        adjusted[x] = luma[x] - (sums[right] - sums[left]) / (right - left)
       }
-      match = scanRow(adjusted, width, y)
+      match = scanRow(adjusted, width, y, -5, scratch)
+      // Rescue defocused phone frames without another full image or canvas.
+      // Use only rows with stripe detail, and require independent scanline votes.
+      if (!match && requireConsensus && scratch.runs.length >= 29 && high - low >= 32) {
+        for (let x = 2; x < width - 2; x++) {
+          adjusted[x] += 1.3 * (luma[x] - (luma[x - 2] + luma[x + 2]) / 2)
+        }
+        match = scanRow(adjusted, width, y, 0, scratch, true)
+      }
     }
     previous = match
     if (!match) continue

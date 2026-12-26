@@ -1,4 +1,4 @@
-import { amountPairs, findShelfAmountLines } from "./shelf-price-regions.mjs"
+import { amountPairs, prepareAmountLines } from "./shelf-price-regions.mjs"
 import { isTaxPair, parseYenToken } from "./tax-price.mjs"
 
 // Look around the JAN in every direction. Exclude the bars and never
@@ -56,14 +56,15 @@ export function matchNearbyPrices(pairs, readings) {
 // Read only the candidate numbers in one worker call. Each crop has a separate
 // slot so a skipped or wrapped line can't shift all subsequent readings.
 export async function readNearbyPrices(worker, canvas, barcode, guide) {
-  const result = await readPairs(worker, canvas, barcode, guide, true)
+  const lines = prepareAmountLines(canvas)
+  const result = await readPairs(worker, canvas, barcode, guide, lines, true)
   // Only a miss warrants another attempt. Conflicting prices always go to review.
   if (result !== "") return result
-  return readPairs(worker, canvas, barcode, guide, false)
+  return readPairs(worker, canvas, barcode, guide, lines, false)
 }
 
-async function readPairs(worker, canvas, barcode, guide, separate) {
-  const lines = findShelfAmountLines(canvas, { limit: 10, separate })
+async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
+  const lines = findLines({ limit: 10, separate })
     .filter(line => !guide || (line.x >= guide.x * canvas.width && line.y >= guide.y * canvas.height &&
       line.x + line.width <= (guide.x + guide.width) * canvas.width &&
       line.y + line.height <= (guide.y + guide.height) * canvas.height))

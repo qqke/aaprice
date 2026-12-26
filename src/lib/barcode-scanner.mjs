@@ -41,11 +41,12 @@ async function createZxingFallback() {
   }
 }
 
-export async function createBarcodeScanner() {
+export async function createBarcodeScanner({ live = false } = {}) {
+  let native
   const formats = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"]
   try {
     const supported = await globalThis.BarcodeDetector?.getSupportedFormats()
-    if (formats.every((format) => supported?.includes(format))) return new globalThis.BarcodeDetector({ formats })
+    if (formats.every((format) => supported?.includes(format))) native = new globalThis.BarcodeDetector({ formats })
   } catch (error) {
     logDiagnostic("scanner", "warn", "barcode_detector_init_failed", { error })
   }
@@ -53,8 +54,18 @@ export async function createBarcodeScanner() {
   let zxingAttempted = false
   return {
     async detect(canvas) {
-      const fast = decodeEanFromCanvas(canvas)
-      if (fast.length) return fast
+      if (native) {
+        try {
+          const hits = await native.detect(canvas)
+          if (hits.length) return hits
+        } catch (error) {
+          native = null
+          logDiagnostic("scanner", "warn", "barcode_detector_failed", { error })
+        }
+      }
+      const fast = decodeEanFromCanvas(canvas, { requireConsensus: live })
+      // Don't load a second large decoder just because an Android frame was blank.
+      if (fast.length || (native && live)) return fast
       if (!zxingAttempted) {
         zxingAttempted = true
         zxingDetect = await createZxingFallback()

@@ -1,7 +1,13 @@
 // Locate groups of similarly sized, aligned ink shapes on a small working image.
 // OCR only receives the corresponding crops from the original resolution.
-export function findShelfAmountLines(source, { paired = false, limit = 4, separate = false } = {}) {
-  if (!source?.width || !source?.height) return []
+export function findShelfAmountLines(source, options) {
+  return prepareAmountLines(source)(options)
+}
+
+// The two threshold passes for a single exposure share the downscaled
+// pixels, summed-area table and flood-fill buffers. Never reuse across frames.
+export function prepareAmountLines(source) {
+  if (!source?.width || !source?.height) return () => []
   const small = document.createElement("canvas")
   const scale = Math.min(1, 960 / Math.max(source.width, source.height), Math.sqrt(520000 / (source.width * source.height)))
   const w = small.width = Math.max(1, Math.round(source.width * scale))
@@ -32,6 +38,14 @@ export function findShelfAmountLines(source, { paired = false, limit = 4, separa
   // Pad ink with a 1px zero border so 8-neighbor flood fill never needs bounds checks or division.
   const padW = w + 2
   const ink = new Uint8Array(padW * (h + 2))
+  const stack = new Int32Array(w * h)
+  const frame = { w, h, scale, gray, stride, integral, padW, ink, stack }
+  return options => groupAmountLines(frame, options)
+}
+
+function groupAmountLines(frame, { paired = false, limit = 4, separate = false } = {}) {
+  const { w, h, scale, gray, stride, integral, padW, ink, stack } = frame
+  // The flood fill visits and clears every ink pixel before returning.
   // Blurred strokes connect well before the centre of each digit fades.
   // Use a fraction of the local brightness to cut those weak connections.
   const threshold = separate ? .76 : 1
@@ -54,7 +68,6 @@ export function findShelfAmountLines(source, { paired = false, limit = 4, separa
   }
 
   const shapes = []
-  const stack = new Int32Array(w * h)
   const neighbors = [-padW - 1, -padW, -padW + 1, -1, 1, padW - 1, padW, padW + 1]
   for (let y = 0; y < h; y++) {
     const base = (y + 1) * padW + 1

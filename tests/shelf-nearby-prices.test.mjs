@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { matchNearbyPrices, nearbyPricePairs } from "../src/lib/shelf-nearby-prices.mjs"
+import { findShelfAmountLines, prepareAmountLines } from "../src/lib/shelf-price-regions.mjs"
 import { decodeEanFromCanvas } from "../src/lib/ean-decoder.mjs"
 
 const barcode = { x: .25, y: .5, width: .5 }
@@ -70,4 +71,35 @@ test("a wider second price row still blocks a conflicting auto-fill", () => {
   assert.equal(matchNearbyPrices(pairs, readings), null)
   lines[3].y += 20
   assert.equal(matchNearbyPrices(nearbyPricePairs(lines, 760, 540, anchor), readings), "657")
+})
+
+test("two threshold passes read pixels once and never mix exposures", () => {
+  const original = globalThis.document
+  const width = 220, height = 96
+  const data = new Uint8ClampedArray(width * height * 4).fill(255)
+  for (const [top, gray] of [[12, 0], [52, 186]]) {
+    for (const x of [50, 62, 74]) {
+      for (let y = top; y < top + 20; y++) data.fill(gray, (y * width + x) * 4, (y * width + x + 7) * 4)
+    }
+  }
+  let reads = 0
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    drawImage() {}, getImageData() { reads++; return { data } },
+  }) }) }
+  try {
+    const source = { width, height }
+    const find = prepareAmountLines(source)
+    const split = find({ separate: true })
+    const regular = find()
+    assert.ok(split.length > 0 && regular.length > split.length, JSON.stringify([split, regular]))
+    assert.deepEqual(find({ separate: true }), split)
+    assert.equal(reads, 1)
+    assert.deepEqual(findShelfAmountLines(source), regular)
+    data.fill(255)
+    assert.deepEqual(findShelfAmountLines(source), [])
+    assert.deepEqual(find(), regular)
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+  }
 })

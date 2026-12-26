@@ -118,3 +118,41 @@ test("a stalled camera releases its pending read without accepting an isolated a
   assert.equal(result.price, "")
   assert.equal(result.readings.length, 1)
 })
+
+test("third exposure resolves a missed first frame before capture closes", async () => {
+  const burst = createLiveBurst()
+  try {
+    burst.add({ time: 1, score: 1 })
+    const result = readBurst(burst.stream(), frame => frame.time === 1 ? { price: "" } : paired)
+    burst.add({ time: 2, score: 2 })
+    burst.add({ time: 3, score: 3 })
+    assert.equal((await result).price, "1408")
+    assert.equal(burst.closed, false)
+  } finally { burst.finish() }
+})
+
+test("a fourth exposure can still corroborate the only successful read", async () => {
+  const burst = createLiveBurst()
+  const seen = []
+  burst.add({ time: 1, score: 1 })
+  const pending = readBurst(burst.stream(), frame => {
+    seen.push(frame.time)
+    return frame.time >= 3 ? paired : { price: "" }
+  })
+  burst.add({ time: 2, score: 2 })
+  burst.add({ time: 3, score: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, [1, 2, 3])
+  burst.add({ time: 4, score: 2 })
+  assert.equal((await pending).price, "1408")
+  assert.deepEqual(seen, [1, 2, 3, 4])
+})
+
+test("conflicts go to review without spending more OCR calls", async () => {
+  const frames = [1,2,3,4].map(time => ({ time }))
+  const result = await readBurst(frames, frame => frame.time === 2 ? { price: "1488" } : paired)
+  assert.equal(result.price, "")
+  assert.deepEqual(result.candidates, ["1408", "1488"])
+  assert.equal(result.readings.length, 2)
+  assert.equal((await readBurst(frames, () => ({ price: "" }))).readings.length, 3)
+})

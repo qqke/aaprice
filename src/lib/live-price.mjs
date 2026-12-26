@@ -47,7 +47,10 @@ export async function readBurst(frames, read, previous) {
     seen.add(frame.time)
     try { readings.push(await read(frame)) }
     catch { readings.push({ price: "" }) }
-    if (decidePrice(readings, previous).price) break
+    const decision = decidePrice(readings, previous)
+    // Never wait on or enqueue another OCR job once a conflict requires review.
+    if (decision.price || decision.candidates.length > 1) break
+    if (readings.length >= 3 && !decision.candidates.length) break
   }
   return { ...decidePrice(readings, previous), readings }
 }
@@ -103,20 +106,23 @@ export function createLiveBurst(timeout = 650) {
   const frames = []
   let closed = false, wake
   const ready = new Promise(resolve => { wake = resolve })
-  let second
+  let second, third
   const pair = new Promise(resolve => { second = resolve })
+  const triple = new Promise(resolve => { third = resolve })
   const timer = setTimeout(finish, timeout)
   function finish() {
     if (closed) return
     clearTimeout(timer)
     closed = true
     second()
+    third()
     wake()
   }
   function add(frame) {
     if (closed || frames.some(item => item.time === frame.time)) return false
     frames.push(frame)
-    if (frames.length >= 2) second()
+    if (frames.length === 2) second()
+    if (frames.length === 3) third()
     if (frames.length >= 4) finish()
     return true
   }
@@ -127,9 +133,16 @@ export function createLiveBurst(timeout = 650) {
     if (frames.length < 2) return
     const next = best(frames.slice(1))
     yield next
-    await ready
+    // A slow phone can deliver only three usable frames before the timeout.
+    // Read the third as soon as it arrives. A fourth can still confirm a lone hit.
+    await triple
     const remaining = frames.slice(1).filter(frame => frame !== next)
-    if (remaining.length) yield best(remaining)
+    if (!remaining.length) return
+    const backup = best(remaining)
+    yield backup
+    await ready
+    const last = frames.slice(1).find(frame => frame !== next && frame !== backup)
+    if (last) yield last
   }
   return { frames, ready, add, finish, stream, get closed() { return closed } }
 }
