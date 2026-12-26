@@ -404,7 +404,8 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
         schedule()
       }
       // play() can resolve after the first frame has already been presented.
-      void scan(performance.now())
+      if (video.requestVideoFrameCallback) void scan(performance.now())
+      else schedule()
     } catch (error) {
       if (!openRef.current || epoch !== scanEpochRef.current) return
       stopCamera()

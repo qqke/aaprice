@@ -57,7 +57,8 @@ export async function createBarcodeScanner({ live = false } = {}) {
       if (native) {
         try {
           const hits = await native.detect(canvas)
-          if (hits.length) return hits
+          // Album scans retry the rotated original before any additional work.
+          if (hits.length || !live) return hits
         } catch (error) {
           native = null
           logDiagnostic("scanner", "warn", "barcode_detector_failed", { error })
@@ -65,7 +66,7 @@ export async function createBarcodeScanner({ live = false } = {}) {
       }
       const fast = decodeEanFromCanvas(canvas, { requireConsensus: live })
       // Don't load a second large decoder just because an Android frame was blank.
-      if (fast.length || (native && live)) return fast
+      if (fast.length || native) return fast
       if (!zxingAttempted) {
         zxingAttempted = true
         zxingDetect = await createZxingFallback()
