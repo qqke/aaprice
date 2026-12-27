@@ -109,6 +109,26 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
         }
       }
     }
+    // A separate set uses smaller red prices, different amounts and off-centre positions.
+    for (const [net, gross] of [["358", "386"], ["480", "528"], ["1500", "1650"], ["2980", "3218"], ["358", "415"]]) {
+      for (const side of ["left", "right"]) {
+        ctx.fillStyle = "white"
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        ctx.save()
+        ctx.translate(side === "left" ? 126 : 684, 320)
+        ctx.rotate(side === "left" ? -.14 : .1)
+        ctx.font = "bold 38px Arial, sans-serif"
+        ctx.fillStyle = "#a32222"
+        ctx.fillText(net, -47, -8)
+        ctx.font = "bold 32px Arial, sans-serif"
+        ctx.fillStyle = "#333"
+        ctx.fillText(gross, -47, 32)
+        ctx.restore()
+        const price = await readNearbyPrices(reader, canvas, anchor)
+        results.push({ mode: "small", side, net, gross, price, calls, expected: gross === "415" ? "" : gross })
+        calls = 0
+      }
+    }
     return results
   })
   for (const mode of new Set(results.map(r => r.mode))) {
@@ -117,8 +137,8 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
     const hits = valid.filter(r => r.price === r.expected)
     const calls = group.reduce((sum, r) => sum + r.calls, 0)
     t.diagnostic("OCR fixture " + mode + " correct " + hits.length + "/" + valid.length +
-      " calls " + calls + " misses " + valid.filter(r => !r.price).map(r => r.side[0] + r.net).join(","))
-    const minimum = { clear: 8, tilt: 8, glare: 6, motion: 6, combined: 6 }
+      " calls " + calls + " misses " + valid.filter(r => !r.price).map(r => r.side[0] + r.net + "(" + r.calls + ")").join(","))
+    const minimum = { clear: 8, tilt: 11, glare: 11, motion: 8, combined: 11, small: 4 }
     assert.ok(hits.length >= minimum[mode], JSON.stringify(group))
   }
   assert.deepEqual(results.filter(r => r.price && r.price !== r.expected), [])

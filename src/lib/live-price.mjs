@@ -27,8 +27,16 @@ export function sharpness(source, barcode) {
   const stride = small.width * 4
   const left = barcode?.x * small.width, right = left + barcode?.width * small.width
   const center = barcode?.y * small.height
-  for (let y = 1; y < small.height; y++) {
-    for (let x = 1; x < small.width; x++) {
+  // Off-guide text and other barcodes can be much sharper than the target.
+  // Rate only the preview area used by the nearby-price reader. Keep the
+  // full exposure for OCR fallback and review.
+  const guide = barcode?.guide
+  const x0 = guide ? Math.ceil(guide.x * small.width) + 1 : 1
+  const x1 = guide ? Math.floor((guide.x + guide.width) * small.width) : small.width
+  const y0 = guide ? Math.ceil(guide.y * small.height) + 1 : 1
+  const y1 = guide ? Math.floor((guide.y + guide.height) * small.height) : small.height
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
       if (x >= left && x <= right && Math.abs(y - center) < (right - left) * .18) continue
       const i = y * stride + x * 4 + 1
       const edge = 2 * pixels[i] - pixels[i - 4] - pixels[i - stride]

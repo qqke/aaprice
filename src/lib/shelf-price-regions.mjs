@@ -109,8 +109,9 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false, 
       const height = bottom - top + 1, width = right - left + 1
       if (height >= 6 && height <= h * 0.65 && width >= height * 0.17 && width <= height * (separate ? 1.95 : 1.5) && count >= height * width * 0.12) {
         shapes.push({ left, right, top, bottom, height })
-      } else if (deskew && separate && height >= 12 && height <= h * .65 &&
-          width > height * 1.95 && width <= height * 3.8 && count >= height * width * .22 && count <= height * width * .8) {
+      } else if (deskew && height >= 12 && height <= h * .65 &&
+          width <= height * 3.8 && count >= height * width * .22 && count <= height * width * .92 &&
+          width > height * (separate ? 1.95 : 1.5)) {
         // Motion may merge every digit into one component. Only keep it
         // for the bounded, paired-price reader, never for standalone OCR.
         shapes.push({ left, right, top, bottom, height, joined: true })
@@ -175,6 +176,7 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false, 
     const score = Math.sqrt(anchor.height) * (anchor.joined ? 1 : regular / group.length * Math.min(regular, 4))
     const line = { x: left / scale, y: top / scale, width: (right - left) / scale, height: (bottom + 1 - top) / scale, score }
     if (angle) line.angle = angle
+    if (group.some(s => s.joined)) line.joined = true
     lines.push(line)
   }
   return paired ? lines : lines.sort((a, b) => b.score - a.score).slice(0, limit)

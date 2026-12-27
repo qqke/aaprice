@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { captureBounds, createLiveBurst, decidePrice, locateInPhoto, packBurst, readBurst, readSnapshot } from "../src/lib/live-price.mjs"
+import { captureBounds, createLiveBurst, decidePrice, locateInPhoto, packBurst, readBurst, readSnapshot, sharpness } from "../src/lib/live-price.mjs"
 
 import { shelfLabelLimits } from "../src/lib/shelf-barcodes.mjs"
 
@@ -155,4 +155,30 @@ test("conflicts go to review without spending more OCR calls", async () => {
   assert.deepEqual(result.candidates, ["1408", "1488"])
   assert.equal(result.readings.length, 2)
   assert.equal((await readBurst(frames, () => ({ price: "" }))).readings.length, 3)
+})
+
+test("burst ranking ignores a crisp neighbouring tag outside the guide", () => {
+  const original = globalThis.document
+  const width = 240, height = 240
+  const data = new Uint8ClampedArray(width * height * 4)
+  const guide = { x: .25, y: .25, width: .5, height: .5 }
+  const barcode = { x: .35, width: .3, y: .6, guide }
+  const score = () => sharpness({ width, height }, barcode)
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    drawImage() {}, getImageData: () => ({ data }),
+  }) }) }
+  try {
+    for (let y = 10; y < 230; y++) {
+      for (let x = 4; x < 60; x += 2) data[(y * width + x) * 4 + 1] = 255
+    }
+    const distracted = score()
+    data.fill(0)
+    for (let y = 80; y < 104; y++) {
+      for (let x = 85; x < 150; x += 6) data[(y * width + x) * 4 + 1] = 160
+    }
+    assert.ok(score() > distracted)
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+  }
 })

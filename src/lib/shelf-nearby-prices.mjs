@@ -117,6 +117,20 @@ function reduceGlare(pixels, width, slot) {
   }
 }
 
+// Restore gaps between digits connected by horizontal camera motion.
+// Use only the failed read's second pass, after scaling to a known height.
+function sharpenJoined(data, width, slot, index) {
+  const row = new Uint8Array(width)
+  for (let y = index * slot; y < (index + 1) * slot; y++) {
+    const offset = 4 * y * width
+    for (let x = 0; x < width; x++) row[x] = data[offset + 4 * x + 1]
+    for (let x = 5; x < width - 5; x++) {
+      const i = offset + 4 * x
+      data[i] = data[i + 1] = data[i + 2] = 2 * row[x] - (row[x - 5] + row[x + 5]) / 2
+    }
+  }
+}
+
 async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
   // The context outside the guide can contain larger numbers on adjacent tags.
   // Apply the shortlist limit only to lines actually inside the guide.
@@ -196,6 +210,9 @@ async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
       }
     } else {
       reduceGlare(pixels, sheet.width, slot)
+      candidates.forEach((line, i) => {
+        if (line.joined) sharpenJoined(pixels.data, sheet.width, slot, i)
+      })
     }
     context.putImageData(pixels, 0, 0)
     const { data } = await worker.recognize(sheet, { tessedit_pageseg_mode: "6" }, { blocks: true, text: true })
