@@ -46,7 +46,11 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
     const ctx = canvas.getContext("2d")
     const anchor = { x: .3, width: .4, y: .5 }
     const results = []
-    const reader = { recognize: (sheet, ...args) => window.readDigits(sheet.toDataURL(), ...args) }
+    let calls = 0
+    const reader = { recognize(sheet, ...args) {
+      calls++
+      return window.readDigits(sheet.toDataURL(), ...args)
+    } }
     for (const [side, x, y] of [["above", 305, 164], ["below", 305, 436], ["left", 55, 292], ["right", 595, 292]]) {
       for (const [net, gross] of [["3200", "3456"], ["980", "1078"], ["980", "1088"]]) {
         ctx.fillStyle = "white"
@@ -56,14 +60,65 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
         ctx.fillText(net, x, y)
         ctx.fillText(gross, x, y + 68)
         const price = await readNearbyPrices(reader, canvas, anchor)
-        results.push({ side, net, gross, price, expected: gross === "1088" ? "" : gross })
+        results.push({ mode: "clear", side, net, gross, price, calls, expected: gross === "1088" ? "" : gross })
+        calls = 0
+      }
+    }
+    // Keep the known JAN anchor fixed. Vary the printed price area without
+    // relying on a camera, network or external photos.
+    const card = document.createElement("canvas")
+    card.width = 300
+    card.height = 240
+    const paint = card.getContext("2d")
+    for (const mode of ["tilt", "glare", "motion", "combined"]) {
+      for (const [index, [net, gross]] of [["3200", "3456"], ["980", "1078"], ["1280", "1408"], ["598", "657"], ["880", "968"], ["2480", "2678"], ["980", "1088"], ["1280", "1428"]].entries()) {
+        for (const side of ["above", "below"]) {
+          paint.fillStyle = "white"
+          paint.fillRect(0, 0, 300, 240)
+          paint.save()
+          paint.translate(150, 120)
+          if (mode === "tilt" || mode === "combined") {
+            paint.rotate((side === "above" ? 1 : -1) * (9 + index % 4 * 2) * Math.PI / 180)
+          }
+          paint.font = "bold 54px Arial, sans-serif"
+          paint.fillStyle = "#252525"
+          paint.textAlign = "center"
+          paint.fillText(net, 0, -15)
+          paint.fillText(gross, 0, 53)
+          paint.restore()
+          if (mode === "glare" || mode === "combined") {
+            const glare = paint.createLinearGradient(66, 0, 236, 0)
+            glare.addColorStop(0, "rgba(255,255,255,0)")
+            glare.addColorStop(.55, "rgba(255,255,255,.78)")
+            glare.addColorStop(1, "rgba(255,255,255,0)")
+            paint.fillStyle = glare
+            paint.fillRect(0, 0, 300, 240)
+          }
+          ctx.fillStyle = "white"
+          ctx.fillRect(0, 0, canvas.width, canvas.height)
+          // Average shifted exposures for directional hand motion.
+          const radius = mode === "motion" ? 5 : mode === "combined" ? 2 : 0
+          for (let dx = -radius; dx <= radius; dx++) {
+            ctx.globalAlpha = 1 / (dx + radius + 1)
+            ctx.drawImage(card, 250 + dx, (side === "above" ? 42 : 358) + dx * .25)
+          }
+          ctx.globalAlpha = 1
+          const price = await readNearbyPrices(reader, canvas, anchor)
+          results.push({ mode, side, net, gross, price, calls, expected: index < 6 ? gross : "" })
+          calls = 0
+        }
       }
     }
     return results
   })
-  const valid = results.filter(r => r.expected)
-  const correct = valid.filter(r => r.price === r.expected)
-  t.diagnostic("Rendered shelf OCR: " + correct.length + "/" + valid.length + " valid pairs, 4 negative controls")
+  for (const mode of new Set(results.map(r => r.mode))) {
+    const group = results.filter(r => r.mode === mode)
+    const valid = group.filter(r => r.expected)
+    const hits = valid.filter(r => r.price === r.expected)
+    const calls = group.reduce((sum, r) => sum + r.calls, 0)
+    t.diagnostic("OCR fixture " + mode + " correct " + hits.length + "/" + valid.length +
+      " calls " + calls + " misses " + valid.filter(r => !r.price).map(r => r.side[0] + r.net).join(","))
+    if (mode === "clear") assert.ok(hits.length >= 4, JSON.stringify(group))
+  }
   assert.deepEqual(results.filter(r => r.price && r.price !== r.expected), [])
-  assert.ok(correct.length >= 4, JSON.stringify(results))
 })
