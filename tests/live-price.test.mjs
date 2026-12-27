@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { captureBounds, createLiveBurst, decidePrice, locateInPhoto, packBurst, readBurst, readSnapshot, sharpness } from "../src/lib/live-price.mjs"
+import { captureBounds, createLiveBurst, createShelfTracker, decidePrice, locateInPhoto, packBurst, readBurst, readSnapshot, sharpness } from "../src/lib/live-price.mjs"
 
 import { createLivePriceQueue } from "../src/lib/shelf-live-queue.mjs"
 import { shelfLabelLimits } from "../src/lib/shelf-barcodes.mjs"
@@ -236,4 +236,30 @@ test("an open burst is released even if the earlier job rejects", async () => {
     assert.equal(await direct, true)
     assert.equal(queue.count, 0)
   } finally { burst.finish() }
+})
+
+test("intermittent misses retain the current JAN without reusing the missing exposure", () => {
+  const tracker = createShelfTracker()
+  assert.equal(tracker.observe("A", 0), "new")
+  tracker.accept("A")
+  for (let i = 1; i <= 30; i++) {
+    assert.equal(tracker.observe(i % 2 ? "" : "A", i * 80), i % 2 ? "gap" : "same")
+  }
+  assert.equal(tracker.observe("", 2480), "gap")
+  assert.equal(tracker.observe("B", 2560), "new")
+  // A rejected capture (backpressure) may try the same code again.
+  assert.equal(tracker.observe("B", 2670), "new")
+  tracker.accept("B")
+  assert.equal(tracker.observe("", 2920), "empty")
+  assert.equal(tracker.observe("B", 3000), "new")
+})
+
+test("a timer callback cannot decode the same media timestamp twice", () => {
+  const tracker = createShelfTracker()
+  assert.equal(tracker.fresh(0), true)
+  assert.equal(tracker.fresh(0), false)
+  assert.equal(tracker.fresh(.067), true)
+  assert.equal(tracker.fresh(.067), false)
+  assert.equal(tracker.fresh(undefined), true)
+  assert.equal(tracker.fresh(undefined), true)
 })

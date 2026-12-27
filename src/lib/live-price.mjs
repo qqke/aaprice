@@ -1,6 +1,32 @@
 import { loadScanImage } from "./barcode-scanner.mjs"
 import { validShelfPrice } from "./admin-shelf-scan.mjs"
 
+// Keep one retry budget across brief focus losses. A missing frame is
+// never a price sample, and a different JAN always starts immediately.
+export function createShelfTracker() {
+  let lastTime, lastCode = "", lastSeen = -Infinity
+  return {
+    fresh(time) {
+      if (!Number.isFinite(time)) return true
+      if (time === lastTime) return false
+      lastTime = time
+      return true
+    },
+    observe(code, now) {
+      if (!code) {
+        if (lastCode && now - lastSeen < 250) return "gap"
+        lastCode = ""
+        return "empty"
+      }
+      lastSeen = now
+      if (lastCode === code) return "same"
+      lastCode = ""
+      return "new"
+    },
+    accept(code) { lastCode = code },
+  }
+}
+
 // Each observation comes from a distinct camera frame with the same decoded JAN.
 export function decidePrice(readings, previous) {
   const valid = readings.filter(r => validShelfPrice(r.price))

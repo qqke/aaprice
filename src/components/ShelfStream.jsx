@@ -1,7 +1,7 @@
 import "@/styles/shelf-viewfinder.css"
 import { useEffect, useRef, useState } from "react"
 import { cameraErrorMessage, getBarcodeCrop } from "@/lib/barcode-scanner.mjs"
-import { captureBounds, locateInPhoto } from "@/lib/live-price.mjs"
+import { captureBounds, createShelfTracker, locateInPhoto } from "@/lib/live-price.mjs"
 import { createShelfReader } from "@/lib/admin-shelf-scan.mjs"
 
 export default function ShelfStream({ recent, review, checking, onCapture, onSample, onStop }) {
@@ -44,7 +44,8 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
       if (count) setPace({ count, rate: Math.round(count * 60000 / Math.max(1000, performance.now() - startedAt)) })
     }
     const paceTimer = setInterval(updatePace, 5000)
-    let stream, timer, frameRequest, lastCode = "", duplicate = false, stopped = false
+    let stream, timer, frameRequest, duplicate = false, stopped = false
+    const tracker = createShelfTracker()
     let retries = 0, retryAfter = 0
     function stop(message) {
       if (stopped) return
@@ -111,6 +112,7 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
             const crop = getBarcodeCrop(video.videoWidth, video.videoHeight,
               video.getBoundingClientRect(), guideRef.current.getBoundingClientRect())
             if (crop && video.readyState >= 2) {
+              if (!tracker.fresh(frameTime)) return schedule(35)
               const scale = Math.min(1, 1440 / Math.max(crop.width, crop.height))
               const width = Math.max(1, Math.round(crop.width * scale))
               const height = Math.max(1, Math.round(crop.height * scale))
@@ -123,22 +125,25 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
               if (photo.height !== photoHeight) photo.height = photoHeight
               photoCtx.drawImage(video, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, photoWidth, photoHeight)
               ctx.drawImage(photo, Math.round(bounds.left * scale), Math.round(bounds.top * scale), width, height, 0, 0, width, height)
-              const { code, message, barcode: anchor } = await read(canvas)
+              const { code, message, multiple, barcode: anchor } = await read(canvas)
               const barcode = locateInPhoto(anchor, bounds, crop)
               const source = barcode ? photo : canvas
               if (stopped) return
               if (pause.current) return schedule(120)
-              if (!code) {
-                if (lastCode) interval = 55
-                lastCode = ""
+              const state = tracker.observe(code, started)
+              if (state === "gap") {
+                interval = 55
+                if (multiple) setMessage(message)
+              } else if (state === "empty") {
                 setMessage(message)
-              } else if (lastCode !== code) {
+              } else if (state === "new") {
                 activeUntil = started + 1100
                 interval = 32
                 retries = retryAfter = 0
                 const result = callbacks.current.onCapture(code, source, barcode, frameTime)
                 duplicate = Boolean(result.duplicate)
-                if (result.accepted) lastCode = code
+                if (result.accepted) tracker.accept(code)
+                else interval = 110
                 if (result.added) { count++; updatePace() }
                 setMessage(result.message)
               } else if (!duplicate) {
