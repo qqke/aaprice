@@ -1,5 +1,5 @@
 import { amountPairs, findShelfAmountLines, makeAmountLineImage } from "./shelf-price-regions.mjs"
-import { findMatchingGrossAmounts, isTaxPair, parseYenToken } from "./tax-price.mjs"
+import { findMatchingGrossAmounts, isTaxPair, parseAmountLine, parseYenToken } from "./tax-price.mjs"
 
 // Printed red base price with a smaller black tax-inclusive line underneath.
 // Regions are expressed in the frame passed to OCR, not in screen coordinates.
@@ -110,9 +110,7 @@ export async function readLabelPair(worker, source, barcode, leftLimit = 0, righ
     const digits = makeAmountLineImage(region, line)
     try {
       const { data } = await worker.recognize(digits, { tessedit_pageseg_mode: "7" })
-      const text = data.text.trim().replace(/[.,]$/, "")
-      const value = data.confidence >= 65 && /^(?:\d{2,6}|\d{1,3}[,. ]\d{3})$/.test(text)
-        ? parseYenToken(text.replace(" ", "")) : 0
+      const value = data.confidence >= 65 ? parseAmountLine(data.text) : 0
       reads.set(line, value)
       return value
     } finally { digits.width = digits.height = 0 }

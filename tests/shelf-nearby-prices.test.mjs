@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { matchNearbyPrices, nearbyPricePairs } from "../src/lib/shelf-nearby-prices.mjs"
+import { parseAmountLine } from "../src/lib/tax-price.mjs"
+import { matchNearbyPrices, nearbyPricePairs, readNearbyPrices } from "../src/lib/shelf-nearby-prices.mjs"
 import { findShelfAmountLines, prepareAmountLines } from "../src/lib/shelf-price-regions.mjs"
 import { decodeEanFromCanvas } from "../src/lib/ean-decoder.mjs"
 
@@ -98,6 +99,68 @@ test("two threshold passes read pixels once and never mix exposures", () => {
     data.fill(255)
     assert.deepEqual(findShelfAmountLines(source), [])
     assert.deepEqual(find(), regular)
+  } finally {
+    if (original === undefined) delete globalThis.document
+    else globalThis.document = original
+  }
+})
+
+test("isolated prices tolerate OCR spacing around a thousands separator", () => {
+  for (const text of ["1 ,078", "1, 078", "１，０７８", "1 . 078", "1 078.", "1078"]) {
+    assert.equal(parseAmountLine(text), 1078)
+  }
+  for (const text of ["1\n078", "1,07", "10.78", "98 10", "12,34,567", "100,001", "900 980 1", "2個"]) {
+    assert.equal(parseAmountLine(text), 0)
+  }
+})
+
+test("complementary OCR misses on one frame require two matching price regions", async () => {
+  const original = globalThis.document
+  const width = 400, height = 360
+  const data = new Uint8ClampedArray(width * height * 4).fill(255)
+  // Two distinct rows, each with four dark strokes.
+  for (const top of [92, 130]) {
+    for (const x of [140, 155, 170, 185]) {
+      for (let y = top; y < top + 22; y++) data.fill(0, (y * width + x) * 4, (y * width + x + 9) * 4)
+    }
+  }
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    drawImage() {}, fillRect() {}, putImageData() {},
+    getImageData(x, y, w, h) {
+      return { data: w === width && h === height ? data : new Uint8ClampedArray(w * h * 4) }
+    },
+  }) }) }
+  async function scan(passes, expectedCalls = 2, guide) {
+    let calls = 0
+    const worker = { async recognize(sheet) {
+      const lines = passes[calls++].map(([index, text, confidence = 92]) => {
+        const y0 = index * (sheet.height / 2) + 10
+        return { text, confidence, bbox: { y0, y1: y0 + 32 } }
+      })
+      return { data: { blocks: [{ paragraphs: [{ lines }] }] } }
+    } }
+    const price = await readNearbyPrices(worker, { width, height }, barcode, guide)
+    assert.equal(calls, expectedCalls)
+    return price
+  }
+  try {
+    assert.equal(await scan([[[0, "980"]], [[1, "1, 078"]]]), "1078")
+    assert.equal(await scan([[[1, "1,058"]], [[0, "980"]]]), "1058")
+    assert.equal(await scan([[[0, "980"], [1, "1, 078"]]], 1), "1078")
+    assert.equal(await scan([[[0, "980"]], [[0, "1078"]]]), "")
+    assert.equal(await scan([[[0, "980", 55]], [[1, "1078"]]]), "")
+    assert.equal(await scan([[[0, "980"]], [[1, "1088"]]]), "")
+    assert.equal(await scan([[[0, "980"], [1, "1 0"]], [[1, "1078"]]]), "")
+    assert.equal(await scan([[[0, "980"], [0, "990"]], [[1, "1078"]]]), "")
+    assert.equal(await scan([[], [[1, "1078"]]]), "")
+    // Ten higher-scoring groups outside the guide must not hide the target pair.
+    for (let top = 4; top < 340; top += 34) {
+      for (const x of [5, 20, 35, 50]) {
+        for (let y = top; y < top + 25; y++) data.fill(0, (y * width + x) * 4, (y * width + x + 9) * 4)
+      }
+    }
+    const guide = { x: .2, y: .1, width: .65, height: .7 }
+    assert.equal(await scan([[[0, "980"], [1, "1078"]]], 1, guide), "1078")
   } finally {
     if (original === undefined) delete globalThis.document
     else globalThis.document = original

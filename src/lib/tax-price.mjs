@@ -8,6 +8,15 @@ export function parseYenToken(token) {
   return Number.isSafeInteger(value) && value >= 1 && value <= MAX_SHELF_PRICE_YEN ? value : 0
 }
 
+// OCR can put spaces on either side of a printed thousands separator.
+// Accept one isolated amount, never join lines, quantities or decimal cents.
+export function parseAmountLine(text) {
+  const token = String(text ?? "").normalize("NFKC").trim()
+    .replace(/[.,]$/, "").trimEnd()
+    .replace(/^(\d{1,3})(?: *[,.] *| +)(\d{3})$/, "$1$2")
+  return /^\d{2,6}$/.test(token) ? parseYenToken(token) : 0
+}
+
 export function isTaxPair(net, gross) {
   return net >= 10 && net < gross && (Math.abs(gross * 100 - net * 108) < 100 || Math.abs(gross * 100 - net * 110) < 100)
 }

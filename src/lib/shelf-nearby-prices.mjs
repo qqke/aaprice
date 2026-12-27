@@ -1,5 +1,5 @@
 import { amountPairs, prepareAmountLines } from "./shelf-price-regions.mjs"
-import { isTaxPair, parseYenToken } from "./tax-price.mjs"
+import { isTaxPair, parseAmountLine } from "./tax-price.mjs"
 
 // Look around the JAN in every direction. Exclude the bars and never
 // combine groups on opposite sides of a barcode.
@@ -57,17 +57,47 @@ export function matchNearbyPrices(pairs, readings) {
 // slot so a skipped or wrapped line can't shift all subsequent readings.
 export async function readNearbyPrices(worker, canvas, barcode, guide) {
   const lines = prepareAmountLines(canvas)
-  const result = await readPairs(worker, canvas, barcode, guide, lines, true)
+  const first = await readPairs(worker, canvas, barcode, guide, lines, true)
   // Only a miss warrants another attempt. Conflicting prices always go to review.
-  if (result !== "") return result
-  return readPairs(worker, canvas, barcode, guide, lines, false)
+  if (first.price !== "") return first.price
+  const second = await readPairs(worker, canvas, barcode, guide, lines, false)
+  if (second.price !== "" || !first.pair || !second.pair) return second.price
+  return recoverPricePair(first.pair, second.pair)
+}
+
+// One unambiguous pair in both passes of THIS frame. Both crops must
+// still cover the same printed numbers, even if their score order changed.
+function sameCrop(a, b) {
+  const dx = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+  const dy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+  return dx >= .85 * Math.max(a.width, b.width) && dy >= .8 * Math.max(a.height, b.height)
+}
+
+function recoverPricePair(first, second) {
+  if (first.filter(item => item.read).length !== 1 || second.filter(item => item.read).length !== 1) return ""
+  const values = []
+  for (const { crop, read } of first) {
+    const matches = second.filter(item => sameCrop(crop, item.crop))
+    if (matches.length !== 1) return ""
+    const other = matches[0].read
+    // A rejected/duplicate line (null) is different from a missing line.
+    if (read === null || other === null || (read && other)) return ""
+    const hit = read ?? other
+    if (!hit?.value || hit.confidence < 75) return ""
+    values.push(hit.value)
+  }
+  const net = Math.min(...values), gross = Math.max(...values)
+  return net >= 30 && isTaxPair(net, gross) ? String(gross) : ""
 }
 
 async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
-  const lines = findLines({ limit: 10, separate })
+  // The context outside the guide can contain larger numbers on adjacent tags.
+  // Apply the shortlist limit only to lines actually inside the guide.
+  const lines = findLines({ limit: Infinity, separate })
     .filter(line => !guide || (line.x >= guide.x * canvas.width && line.y >= guide.y * canvas.height &&
       line.x + line.width <= (guide.x + guide.width) * canvas.width &&
       line.y + line.height <= (guide.y + guide.height) * canvas.height))
+    .slice(0, 10)
   let pairs = nearbyPricePairs(lines, canvas.width, canvas.height, barcode)
   // On large shelf tags the printed JAN, model and unit count can surround
   // the two prices. Keep aligned large/small amounts together in the first pass.
@@ -83,7 +113,7 @@ async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
     }
   }
   const candidates = [...new Set(pairs.flat())]
-  if (!pairs.length || candidates.length > 6) return ""
+  if (!pairs.length || candidates.length > 6) return { price: "" }
   // Downsampling can join two small digits into a single wide shape.
   // Recover the ends of the line from the original, staying inside the guide
   // and on the same side of the barcode. Keep the original keys for pairing.
@@ -131,13 +161,16 @@ async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
       const index = Math.floor(line.bbox.y0 / slot)
       const region = candidates[index]
       if (!region || line.bbox.y1 > (index + 1) * slot) continue
-      const token = line.text.trim().replace(/[.,]$/, "")
-      if (readings.has(region) || !/^(?:\d{2,6}|\d{1,3}[,. ]\d{3})$/.test(token)) {
+      const value = parseAmountLine(line.text)
+      if (readings.has(region) || !value) {
         readings.set(region, null)
         continue
       }
-      readings.set(region, { value: parseYenToken(token.replace(" ", "")), confidence: line.confidence || 0 })
+      readings.set(region, { value, confidence: line.confidence || 0 })
     }
-    return matchNearbyPrices(pairs, readings)
+    const price = matchNearbyPrices(pairs, readings)
+    if (price !== "" || pairs.length !== 1) return { price }
+    const pair = candidates.map((line, i) => ({ crop: crops[i], read: readings.get(line) }))
+    return { price, pair }
   } finally { sheet.width = sheet.height = 0 }
 }

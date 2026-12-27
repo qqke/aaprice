@@ -29,6 +29,7 @@ function matchDigit(r0, r1, r2, r3, allowG) {
   for (let d = 0; d < 10; d++) {
     const l = L_RUNS[d]
     const errL = Math.abs(e1 - (l[0] + l[1])) + Math.abs(e2 - (l[1] + l[2])) + 0.5 * (Math.abs(p0 - l[0]) + Math.abs(p3 - l[3]))
+    if (errL === 0) return { digit: String(d), parity: "L", error: 0 }
     if (errL < bestErr) {
       bestErr = errL
       bestDigit = d
@@ -37,6 +38,7 @@ function matchDigit(r0, r1, r2, r3, allowG) {
     if (allowG) {
       const g = G_RUNS[d]
       const errG = Math.abs(e1 - (g[0] + g[1])) + Math.abs(e2 - (g[1] + g[2])) + 0.5 * (Math.abs(p0 - g[0]) + Math.abs(p3 - g[3]))
+      if (errG === 0) return { digit: String(d), parity: "G", error: 0 }
       if (errG < bestErr) {
         bestErr = errG
         bestDigit = d
@@ -44,7 +46,7 @@ function matchDigit(r0, r1, r2, r3, allowG) {
       }
     }
   }
-  return bestDigit >= 0 ? { digit: String(bestDigit), parity: bestParity } : null
+  return bestDigit >= 0 ? { digit: String(bestDigit), parity: bestParity, error: bestErr } : null
 }
 
 function isGuard(runs, idx, count, expectedUnit) {
@@ -57,14 +59,15 @@ function isGuard(runs, idx, count, expectedUnit) {
   return min >= expectedUnit * 0.35 && max <= expectedUnit * 2.1 && max <= min * 2.8
 }
 
-function tryDecodeRuns(runs, starts, width, y, rescue) {
+function tryDecodeRuns(runs, starts, width, y, rescue, firstDark) {
   // Check EAN-13 (59 runs) and EAN-8 (43 runs) from each candidate start-guard run index.
-  for (let i = 0; i + 43 <= runs.length; i += 2) {
+  const minRuns = rescue ? 59 : 43
+  for (let i = firstDark; i + minRuns <= runs.length; i += 2) {
     const startUnit = (runs[i] + runs[i + 1] + runs[i + 2]) / 3
     if (startUnit < 0.8 || !isGuard(runs, i, 3, startUnit)) continue
 
     // Check quiet zone before start guard (at least ~3.0 modules if not clipped at edge)
-    if (i > 0 && runs[i - 1] < startUnit * 3.0) continue
+    if (i > firstDark && runs[i - 1] < startUnit * 3.0) continue
 
     for (const digitCount of [12, 8]) {
       const totalRuns = digitCount === 12 ? 59 : 43
@@ -91,11 +94,12 @@ function tryDecodeRuns(runs, starts, width, y, rescue) {
         if (Math.abs(starts[centerIdx + 5] - starts[centerIdx] - 5 * unit) > 1.25 * unit) continue
         // Interior digit gaps can be four modules wide. A real quiet zone
         // must be wider when the image contains ink on that side.
-        if ((i > 0 && runs[i - 1] < 4.5 * unit) ||
+        if ((i > firstDark && runs[i - 1] < 4.5 * unit) ||
             (endIdx < runs.length - 1 && runs[endIdx] < 4.5 * unit)) continue
       }
       if (!isGuard(runs, centerIdx, 5, unit) || !isGuard(runs, endGuardIdx, 3, unit)) continue
 
+      let error = 0
       let leftDigits = ""
       let parityPattern = ""
       let ok = true
@@ -103,6 +107,7 @@ function tryDecodeRuns(runs, starts, width, y, rescue) {
         const base = i + 3 + d * 4
         const m = matchDigit(runs[base], runs[base + 1], runs[base + 2], runs[base + 3], digitCount === 12 && d > 0)
         if (!m) { ok = false; break }
+        error += m.error
         leftDigits += m.digit
         parityPattern += m.parity
       }
@@ -113,10 +118,14 @@ function tryDecodeRuns(runs, starts, width, y, rescue) {
         const base = centerIdx + 5 + d * 4
         const m = matchDigit(runs[base], runs[base + 1], runs[base + 2], runs[base + 3], false)
         if (!m) { ok = false; break }
+        error += m.error
         rightDigits += m.digit
       }
       if (!ok) continue
 
+      // A heavily distorted symbol may pass the checksum when read backwards.
+      // For sharpened bars require a close fit across all encoded digits.
+      if (rescue && error > .75 * digitCount) continue
       let code = ""
       if (digitCount === 12) {
         const first = PARITY_TO_FIRST.get(parityPattern)
@@ -162,24 +171,23 @@ function scanRow(luma, width, y, threshold, { runs, starts }, fractional = false
   starts.push(runStart)
   starts.push(width)
 
-  if (runs.length < 43) return null
+  if (runs.length < (fractional ? 59 : 43)) return null
 
   // Forward scan (start on dark runs only: index 0 if row started dark, else index 1)
   const firstDark = luma[0] < threshold ? 0 : 1
-  const fwdRuns = firstDark === 0 ? runs : runs.slice(1)
-  const fwdStarts = firstDark === 0 ? starts : starts.slice(1)
-  const forward = tryDecodeRuns(fwdRuns, fwdStarts, width, y, fractional)
+  const forward = tryDecodeRuns(runs, starts, width, y, fractional, firstDark)
   if (forward) return forward
 
-  // Reverse scan (180-degree rotated barcode)
-  const revRuns = runs.slice().reverse()
-  const revStarts = new Array(revRuns.length + 1)
-  revStarts[0] = 0
-  for (let k = 0; k < revRuns.length; k++) revStarts[k + 1] = revStarts[k] + revRuns[k]
-  const lastDark = (runs.length % 2 === 1 ? (luma[0] < threshold) : !(luma[0] < threshold))
-  const revSliceRuns = lastDark ? revRuns : revRuns.slice(1)
-  const revSliceStarts = lastDark ? revStarts : revStarts.slice(1)
-  const reversed = tryDecodeRuns(revSliceRuns, revSliceStarts, width, y, fractional)
+  // No later pass needs these run widths. Reverse in place and reflect
+  // the existing edge coordinates instead of allocating three row copies.
+  runs.reverse()
+  const lastDark = currentDark ? 0 : 1
+  for (let i = 0, j = runs.length; i <= j; i++, j--) {
+    const left = starts[i]
+    starts[i] = width - starts[j]
+    starts[j] = width - left
+  }
+  const reversed = tryDecodeRuns(runs, starts, width, y, fractional, lastDark)
   if (reversed) {
     reversed.boundingBox.x = Math.max(0, width - reversed.boundingBox.x - reversed.boundingBox.width)
     return reversed
@@ -201,7 +209,6 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
   const scratch = { runs: [], starts: [] }
   const luma = new Uint8Array(width)
   const adjusted = new Float32Array(width)
-  const sums = new Uint32Array(width + 1)
   const radius = Math.max(12, Math.round(width / 36))
 
   // Keep two scanlines inside short shelf barcodes even on tall viewfinders.
@@ -229,17 +236,35 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
     if (!identical && high - low >= 28) match = scanRow(luma, width, y, (high + low) / 2, scratch)
     if (!identical && !match) {
       // Adapt the threshold along the row for labels partly in shadow.
-      for (let x = 0; x < width; x++) sums[x + 1] = sums[x] + luma[x]
-      for (let x = 0; x < width; x++) {
-        const left = Math.max(0, x - radius), right = Math.min(width, x + radius + 1)
-        adjusted[x] = luma[x] - (sums[right] - sums[left]) / (right - left)
+      // A running window avoids building another full prefix-sum array.
+      const windowSize = 2 * radius + 1
+      let sum = 0
+      for (let x = 0; x <= radius; x++) sum += luma[x]
+      for (let x = 0; x < radius; x++) {
+        adjusted[x] = luma[x] - sum / (x + radius + 1)
+        sum += luma[x + radius + 1]
+      }
+      for (let x = radius; x < width - radius; x++) {
+        adjusted[x] = luma[x] - sum / windowSize
+        sum -= luma[x - radius]
+        if (x + radius + 1 < width) sum += luma[x + radius + 1]
+      }
+      for (let x = width - radius; x < width; x++) {
+        adjusted[x] = luma[x] - sum / (width - x + radius)
+        sum -= luma[x - radius]
       }
       match = scanRow(adjusted, width, y, -5, scratch)
       // Rescue defocused phone frames without another full image or canvas.
       // Use only rows with stripe detail, and require independent scanline votes.
       if (!match && requireConsensus && scratch.runs.length >= 29 && high - low >= 32) {
+        // Strong sharpening helps high-contrast blur, but can turn sensor
+        // noise into bars. Sample local contrast, ignoring broad shadows.
+        let strength = 1.3
+        for (let x = 8; x < width; x += 4) {
+          if (Math.abs(luma[x] - luma[x - 8]) >= 104) { strength = 2.6; break }
+        }
         for (let x = 2; x < width - 2; x++) {
-          adjusted[x] += 1.3 * (luma[x] - (luma[x - 2] + luma[x + 2]) / 2)
+          adjusted[x] += strength * (luma[x] - (luma[x - 2] + luma[x + 2]) / 2)
         }
         match = scanRow(adjusted, width, y, 0, scratch, true)
       }
