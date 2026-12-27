@@ -43,7 +43,22 @@ export function prepareAmountLines(source) {
   return options => groupAmountLines(frame, options)
 }
 
-function groupAmountLines(frame, { paired = false, limit = 4, separate = false } = {}) {
+// Only use a tilt supported by a full row of similarly sized digits.
+function rowTilt(group, height) {
+  if (group.length < 3) return 0
+  const first = group[0], last = group.at(-1)
+  const dx = last.left + last.right - first.left - first.right
+  if (dx < 2 * height) return 0
+  const slope = (last.top + last.bottom - first.top - first.bottom) / dx
+  if (Math.abs(slope) < .07 || Math.abs(slope) > .36) return 0
+  for (const s of group) {
+    const rise = s.top + s.bottom - first.top - first.bottom
+    if (Math.abs(rise - slope * (s.left + s.right - first.left - first.right)) > .24 * height) return 0
+  }
+  return Math.atan(slope)
+}
+
+function groupAmountLines(frame, { paired = false, limit = 4, separate = false, deskew = false } = {}) {
   const { w, h, scale, gray, stride, integral, padW, ink, stack } = frame
   // The flood fill visits and clears every ink pixel before returning.
   // Blurred strokes connect well before the centre of each digit fades.
@@ -94,6 +109,11 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false }
       const height = bottom - top + 1, width = right - left + 1
       if (height >= 6 && height <= h * 0.65 && width >= height * 0.17 && width <= height * (separate ? 1.95 : 1.5) && count >= height * width * 0.12) {
         shapes.push({ left, right, top, bottom, height })
+      } else if (deskew && separate && height >= 12 && height <= h * .65 &&
+          width > height * 1.95 && width <= height * 3.8 && count >= height * width * .22 && count <= height * width * .8) {
+        // Motion may merge every digit into one component. Only keep it
+        // for the bounded, paired-price reader, never for standalone OCR.
+        shapes.push({ left, right, top, bottom, height, joined: true })
       }
     }
   }
@@ -118,7 +138,7 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false }
     // The plastic rail beside a price can look like a tall leading 1.
     // Ignore mismatched heights when looking for separate large/small groups.
     const minH = anchor.height * (paired ? .86 : separate ? .78 : .68), maxH = anchor.height * (paired ? 1.16 : 1.25)
-    const maxY = anchor.height * (paired ? .22 : .55), spanX = 7 * anchor.height
+    const maxY = anchor.height * (paired ? .22 : deskew ? .76 : .55), spanX = 7 * anchor.height
     const minLeft = anchor.left - spanX, maxLeft = anchor.left + spanX
     let group = []
     for (let i = lowerBoundLeft(minLeft); i < byLeft.length && byLeft[i].left <= maxLeft; i++) {
@@ -130,7 +150,12 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false }
       }
       group.push(s)
     }
-    if (group.length < 2 || group.length > 7 || !group.includes(anchor)) continue
+    if (group.length > 7 || !group.includes(anchor)) continue
+    const angle = deskew ? rowTilt(group, anchor.height) : 0
+    if (deskew && !angle) {
+      group = group.filter(s => Math.abs(s.bottom - anchor.bottom) <= .55 * anchor.height)
+    }
+    if (group.length < 2 && !anchor.joined) continue
     for (const s of group) used.add(s)
     const left = group[0].left, right = group.at(-1).right + 1
     let top = group[0].top, bottom = group[0].bottom
@@ -147,8 +172,10 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false }
       const width = s.right - s.left + 1
       if (width >= typical * 0.55 && width <= typical * 1.5 && width <= s.height) regular++
     }
-    const score = Math.sqrt(anchor.height) * regular / group.length * Math.min(regular, 4)
-    lines.push({ x: left / scale, y: top / scale, width: (right - left) / scale, height: (bottom + 1 - top) / scale, score })
+    const score = Math.sqrt(anchor.height) * (anchor.joined ? 1 : regular / group.length * Math.min(regular, 4))
+    const line = { x: left / scale, y: top / scale, width: (right - left) / scale, height: (bottom + 1 - top) / scale, score }
+    if (angle) line.angle = angle
+    lines.push(line)
   }
   return paired ? lines : lines.sort((a, b) => b.score - a.score).slice(0, limit)
 }

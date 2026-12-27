@@ -90,10 +90,37 @@ function recoverPricePair(first, second) {
   return net >= 30 && isTaxPair(net, gross) ? String(gross) : ""
 }
 
+// A reflection often washes out only the middle of a number. Recover
+// local contrast independently per OCR slot, without amplifying blank paper.
+function reduceGlare(pixels, width, slot) {
+  const data = pixels.data
+  const row = width * 4
+  const darkest = new Uint8Array(width)
+  for (let start = 0; start < data.length; start += slot * row) {
+    darkest.fill(255)
+    for (let y = start; y < start + slot * row; y += row) {
+      for (let x = 0, i = y; x < width; x++, i += 4) {
+        const gray = (data[i] + 2 * data[i + 1] + data[i + 2]) >> 2
+        if (gray < darkest[x]) darkest[x] = gray
+      }
+    }
+    for (let x = 0; x < width; x++) {
+      let ink = darkest[x]
+      for (let j = Math.max(0, x - 4); j <= Math.min(width - 1, x + 4); j++) ink = Math.min(ink, darkest[j])
+      if (ink < 85 || ink > 225) continue
+      const gain = Math.min(4, 210 / (255 - ink))
+      for (let i = start + 4 * x; i < start + slot * row; i += row) {
+        const gray = (data[i] + 2 * data[i + 1] + data[i + 2]) >> 2
+        data[i] = data[i + 1] = data[i + 2] = 255 - (255 - gray) * gain
+      }
+    }
+  }
+}
+
 async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
   // The context outside the guide can contain larger numbers on adjacent tags.
   // Apply the shortlist limit only to lines actually inside the guide.
-  const lines = findLines({ limit: Infinity, separate })
+  const lines = findLines({ limit: Infinity, separate, deskew: true })
     .filter(line => !guide || (line.x >= guide.x * canvas.width && line.y >= guide.y * canvas.height &&
       line.x + line.width <= (guide.x + guide.width) * canvas.width &&
       line.y + line.height <= (guide.y + guide.height) * canvas.height))
@@ -136,25 +163,41 @@ async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
   sheet.width = 20 + Math.ceil(Math.max(...crops.map(line => line.width * Math.min(4, size / line.height))))
   sheet.height = slot * candidates.length
   try {
-    const context = sheet.getContext("2d", { alpha: false, willReadFrequently: separate })
+    const context = sheet.getContext("2d", { alpha: false, willReadFrequently: true })
     context.fillStyle = "white"
     context.fillRect(0, 0, sheet.width, sheet.height)
     crops.forEach((line, index) => {
       const scale = Math.min(4, size / line.height)
       const width = Math.round(line.width * scale)
       const x = separate ? Math.floor((sheet.width - width) / 2) : 10
-      context.drawImage(canvas, line.x, line.y, line.width, line.height,
-        x, index * slot + (slot - size) / 2, width, Math.round(line.height * scale))
+      if (line.angle) {
+        // Rotate only the price crop. Never extend the source into adjacent labels.
+        context.save()
+        context.translate(x + width / 2, index * slot + slot / 2)
+        context.beginPath()
+        context.rect(-sheet.width, -size / 2, sheet.width * 2, size)
+        context.clip()
+        context.rotate(-line.angle)
+        const height = line.height * scale
+        context.drawImage(canvas, line.x, line.y, line.width, line.height,
+          -width / 2, -height / 2, width, height)
+        context.restore()
+      } else {
+        context.drawImage(canvas, line.x, line.y, line.width, line.height,
+          x, index * slot + (slot - size) / 2, width, Math.round(line.height * scale))
+      }
     })
+    const pixels = context.getImageData(0, 0, sheet.width, sheet.height)
     if (separate) {
-      const pixels = context.getImageData(0, 0, sheet.width, sheet.height)
       const rgba = pixels.data
       for (let i = 0; i < rgba.length; i += 4) {
         const gray = (rgba[i] + 2 * rgba[i + 1] + rgba[i + 2]) / 4
         rgba[i] = rgba[i + 1] = rgba[i + 2] = (gray - 140) * 2 + 128
       }
-      context.putImageData(pixels, 0, 0)
+    } else {
+      reduceGlare(pixels, sheet.width, slot)
     }
+    context.putImageData(pixels, 0, 0)
     const { data } = await worker.recognize(sheet, { tessedit_pageseg_mode: "6" }, { blocks: true, text: true })
     const readings = new Map()
     for (const block of data.blocks || []) for (const paragraph of block.paragraphs) for (const line of paragraph.lines) {

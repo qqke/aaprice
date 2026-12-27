@@ -118,7 +118,8 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
     const calls = group.reduce((sum, r) => sum + r.calls, 0)
     t.diagnostic("OCR fixture " + mode + " correct " + hits.length + "/" + valid.length +
       " calls " + calls + " misses " + valid.filter(r => !r.price).map(r => r.side[0] + r.net).join(","))
-    if (mode === "clear") assert.ok(hits.length >= 4, JSON.stringify(group))
+    const minimum = { clear: 8, tilt: 8, glare: 6, motion: 6, combined: 6 }
+    assert.ok(hits.length >= minimum[mode], JSON.stringify(group))
   }
   assert.deepEqual(results.filter(r => r.price && r.price !== r.expected), [])
 })
