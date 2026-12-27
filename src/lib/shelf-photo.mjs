@@ -104,9 +104,10 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
           logDiagnostic("shelf-photo", "warn", "photo_code_read_failed", { index, error })
         }
       }
+      const evidence = {}
       try {
         price = await recognizeShelfPrice(await photoWorker(), frame, {
-          barcode, photoBoxes: boxes.length > 1 ? boxes : undefined,
+          barcode, evidence, photoBoxes: boxes.length > 1 ? boxes : undefined,
         })
       } catch (error) {
         ocrFailed = true
@@ -114,6 +115,7 @@ export async function readShelfPhoto(source, read, getWorker, onProgress = () =>
       }
       if (code || price) {
         const entry = { code, price }
+        if (evidence.alternatives) entry.candidates = evidence.alternatives
         entries.push(entry)
         onEntry(entry)
       }

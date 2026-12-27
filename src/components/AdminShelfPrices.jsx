@@ -25,6 +25,7 @@ function newRow(store, code = "", price = "") {
 
 function ReviewPrice({ row, count, confirm, skip }) {
   const [value, setValue] = useState("")
+  const [member, setMember] = useState(Boolean(row.member))
   const [url, setUrl] = useState("")
   useEffect(() => {
     if (!row.preview) return
@@ -39,13 +40,23 @@ function ReviewPrice({ row, count, confirm, skip }) {
     {url && <img src={url} alt="待复核价签" className="max-h-[38dvh] w-full rounded-xl object-contain" />}
     {url && <p className="text-xs text-muted-foreground">请对照图片确认含税价。</p>}
     <p className="text-sm">{row.priceMessage}{row.previous && " · 上次 ¥" + row.previous}</p>
+    <fieldset className="grid grid-cols-2 gap-2">
+      <legend className="sr-only">价格类型</legend>
+      {[false, true].map(isMember =>
+        <label key={String(isMember)} className={`flex min-h-11 items-center justify-center gap-2 rounded-xl border text-sm ${member === isMember ? "border-primary bg-background font-semibold" : ""}`}>
+          <input type="radio" name="review-price-type" checked={member === isMember} onChange={() => setMember(isMember)} />
+          {isMember ? "会员价" : "普通价"}
+        </label>)}
+    </fieldset>
     <div className="flex flex-wrap gap-2">{row.candidates?.map(price =>
-      <Button key={price} variant="outline" onClick={() => confirm(price)}>确认 ¥{price}</Button>)}</div>
+      <Button key={price} className="min-h-11 grow" variant="outline" onClick={() => confirm(price, member)}>
+        确认 ¥{Number(price).toLocaleString("ja-JP")}
+      </Button>)}</div>
     <div className="flex gap-2">
       <Input inputMode="numeric" enterKeyHint="next" placeholder="含税价" aria-label="复核含税价" value={value}
         onChange={e => setValue(e.target.value.normalize("NFKC").trim())}
-        onKeyDown={e => { if (e.key === "Enter" && validShelfPrice(value)) { e.preventDefault(); confirm(value) } }} />
-      <Button disabled={!validShelfPrice(value)} onClick={() => confirm(value)}>确认并继续</Button>
+        onKeyDown={e => { if (e.key === "Enter" && validShelfPrice(value)) { e.preventDefault(); confirm(value, member) } }} />
+      <Button disabled={!validShelfPrice(value)} onClick={() => confirm(value, member)}>确认并继续</Button>
     </div>
   </div>
 }
@@ -369,7 +380,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     burst.current = capture
     const { frames, ready } = capture
     try { sampleLive(code, image, barcode, frameTime) } catch { capture.finish() }
-    const immediate = !liveJobs.count
+    const direct = liveJobs.streamWhenFree(capture)
     setBusy("scan")
     const matches = item => needsLivePrice(item, row)
     const eligible = () => active.current && rows.current.some(matches)
@@ -379,7 +390,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     const prepared = ready.then(async () => {
       if (!active.current || !frames.length || settled) return
       let preview
-      if (immediate) {
+      if (await direct) {
         const best = frames.reduce((a,b) => a.score >= b.score ? a : b)
         preview = await new Promise(resolve => best.image.toBlob(resolve, "image/jpeg", .91))
       } else {
@@ -391,6 +402,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       else setDiskError("价签图片暂存失败，请及时核对。")
     }).catch(() => { if (active.current && !settled) setDiskError("价签图片暂存失败，请及时核对。") })
     void liveJobs.run(row.id, async enqueue => {
+      const immediate = await direct
       if (!immediate) await prepared
       if (!eligible()) return
       const key = historyKey(row)
@@ -405,7 +417,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
           preferred = evidence.layout
           if (eligible() && validShelfPrice(price)) setChecking(values => ({ ...values, [row.id]: price }))
         }
-        return { price, layout: evidence.layout }
+        return { price, layout: evidence.layout, alternatives: evidence.alternatives }
       })
       const result = await readBurst(immediate ? capture.stream() : frames, readFrame, previous)
       capture.finish()
@@ -487,7 +499,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         const result = await read(image)
         if (!active.current) return
         if (result.code) {
-          updateRow(id, { code: result.code, product: null, lookupMessage: "" })
+          updateRow(id, { code: result.code, product: null, lookupMessage: "", candidates: [], priceMessage: "", preview: undefined })
           await identify(id, result.code)
         }
         setStatus(result.message || "已更新该行条码。")
@@ -497,10 +509,14 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       const added = []
       const { entries, ocrFailed, unreadRegions } = await readShelfPhoto(image, read, getWorker, (index, total) => {
         if (active.current) setStatus(`正在识别第 ${index} / ${total} 个价签区域…`)
-      }, ({ code, price }) => {
+      }, ({ code, price, candidates }) => {
         if (!active.current) return
         const row = newRow(selectedStore, code, price)
         row.priceEdited = false
+        if (candidates?.length > 1) {
+          row.candidates = candidates
+          row.priceMessage = "价签上有多个含税价，请核对价格和会员条件"
+        }
         if (appendScan(row)) {
           added.push(row)
           if (code) void identify(row.id, code)
@@ -654,12 +670,12 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const reviews = useMemo(() => queue.filter(r => !r.price && !r.attempted && r.priceMessage), [queue])
   const review = reviews.length ? reviews[cursor % reviews.length] : null
   const canCapture = Boolean(selectedStore) && !busy && !recording
-  function editPrice(id, value) {
+  function editPrice(id, value, member) {
     value = value.normalize("NFKC").trim()
     if (/^\d{1,3}(,\d{3})+$/.test(value)) value = value.replaceAll(",", "")
     changeRows(items => items.map(row => row.id === id
-      ? { ...row, price: value, preview: validShelfPrice(value) ? undefined : row.preview, priceEdited: true, priceMessage: "", priceRevision: (row.priceRevision || 0) + 1, error: "" }
-      : row), false)
+      ? { ...row, member: member ?? row.member, price: value, preview: validShelfPrice(value) ? undefined : row.preview, priceEdited: true, priceMessage: "", priceRevision: (row.priceRevision || 0) + 1, error: "" }
+      : row), member !== undefined)
   }
 
   if (restoring) return <p role="status">正在恢复本机草稿…</p>
@@ -732,7 +748,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       {busy === "scan" && status && <p role="status" className="text-sm text-primary">{status}</p>}
       {!busy && review && <ReviewPrice key={review.id} row={review} count={reviews.length}
         skip={() => setCursor((cursor + 1) % reviews.length)}
-        confirm={price => { editPrice(review.id, price); setCursor(cursor % reviews.length) }} />}
+        confirm={(price, member) => { editPrice(review.id, price, member); setCursor(cursor % reviews.length) }} />}
     </section>
 
     <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 sm:p-6">

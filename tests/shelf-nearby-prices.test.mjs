@@ -21,7 +21,9 @@ test("only promote a unique, independently read, confident tax pair", () => {
   const pairs = nearbyPricePairs([a,b,c,d], 400, 360, barcode)
   assert.deepEqual(pairs, [[a,b], [c,d]])
   const readings = new Map([a,b,c,d].map((line, i) => [line, { value: [980,1078,1280,1408][i], confidence: 90 }]))
-  assert.equal(matchNearbyPrices(pairs, readings), null)
+  const evidence = {}
+  assert.equal(matchNearbyPrices(pairs, readings, evidence), null)
+  assert.deepEqual(evidence.alternatives, ["1078", "1408"])
   readings.delete(d)
   assert.equal(matchNearbyPrices(pairs, readings), "1078")
   readings.get(b).confidence = 28

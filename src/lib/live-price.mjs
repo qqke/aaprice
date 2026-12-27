@@ -4,12 +4,14 @@ import { validShelfPrice } from "./admin-shelf-scan.mjs"
 // Each observation comes from a distinct camera frame with the same decoded JAN.
 export function decidePrice(readings, previous) {
   const valid = readings.filter(r => validShelfPrice(r.price))
-  const candidates = [...new Set(valid.map(r => String(r.price)))]
+  const alternatives = readings.flatMap(r => r.alternatives || []).filter(validShelfPrice)
+  const candidates = [...new Set([...valid.map(r => r.price), ...alternatives].map(String))]
   const [value] = candidates
   const unusual = previous > 0 && (value > previous * 1.5 || value < previous * .6)
   const supported = valid.length >= 2 && valid.some(r => r.layout)
   const price = candidates.length === 1 && supported && !unusual ? value : ""
-  const priceMessage = price ? "" : candidates.length > 1 ? "多帧读数不一致" :
+  const priceMessage = price ? "" : alternatives.length > 1 ? "价签上有多个含税价，请核对价格和会员条件" :
+    candidates.length > 1 ? "多帧读数不一致" :
     unusual ? "与上次保存价格差异较大" : value ? "请确认价签上的含税价" : "未读到价格，请看图补录"
   return { price, candidates, priceMessage, previous }
 }

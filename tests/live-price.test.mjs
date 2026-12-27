@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { captureBounds, createLiveBurst, decidePrice, locateInPhoto, packBurst, readBurst, readSnapshot, sharpness } from "../src/lib/live-price.mjs"
 
+import { createLivePriceQueue } from "../src/lib/shelf-live-queue.mjs"
 import { shelfLabelLimits } from "../src/lib/shelf-barcodes.mjs"
 
 const paired = { price: "1408", layout: "above" }
@@ -181,4 +182,58 @@ test("burst ranking ignores a crisp neighbouring tag outside the guide", () => {
     if (original === undefined) delete globalThis.document
     else globalThis.document = original
   }
+})
+
+test("two prices on one frame cannot be overruled by later partial views", async () => {
+  const promotion = { price: "", alternatives: ["1078", "1408"] }
+  const result = await readBurst([1,2,3].map(time => ({ time })), frame => frame.time === 1 ? promotion : paired)
+  assert.equal(result.price, "")
+  assert.equal(result.readings.length, 1)
+  assert.deepEqual(result.candidates, ["1078", "1408"])
+  assert.equal(decidePrice([paired, promotion, paired]).price, "")
+  assert.match(result.priceMessage, /多个含税价/)
+})
+
+test("release the next live capture as soon as the previous label settles", async () => {
+  const queue = createLivePriceQueue()
+  const burst = createLiveBurst()
+  let release
+  const first = queue.run("first", enqueue => enqueue(() => new Promise(resolve => { release = resolve })))
+  const direct = queue.streamWhenFree(burst)
+  const second = queue.run("second", () => direct)
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(queue.count, 2)
+    release()
+    await first
+    assert.equal(await second, true)
+    assert.equal(burst.closed, false)
+    assert.equal(queue.count, 0)
+  } finally { burst.finish() }
+})
+
+test("a closed queued burst stays packed even if another job subsequently fails", async () => {
+  const queue = createLivePriceQueue()
+  let fail
+  const first = queue.run("first", () => new Promise((_, reject) => { fail = reject }))
+  const burst = createLiveBurst()
+  const direct = queue.streamWhenFree(burst)
+  burst.finish()
+  assert.equal(await direct, false)
+  fail(Error("worker failed"))
+  await assert.rejects(first, /worker failed/)
+  assert.equal(await direct, false)
+  assert.equal(queue.count, 0)
+})
+
+test("an open burst is released even if the earlier job rejects", async () => {
+  const queue = createLivePriceQueue()
+  const burst = createLiveBurst()
+  try {
+    const failed = queue.run("first", async () => { throw Error("bad image") })
+    const direct = queue.streamWhenFree(burst)
+    await assert.rejects(failed, /bad image/)
+    assert.equal(await direct, true)
+    assert.equal(queue.count, 0)
+  } finally { burst.finish() }
 })

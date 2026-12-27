@@ -92,7 +92,7 @@ export function pricePairAboveBarcode(baseText, grossText) {
 
 // Search the label, not the merchandise below the barcode. Keep the
 // original pixel grid for digit grouping, especially on narrow strokes.
-export async function readLabelPair(worker, source, barcode, leftLimit = 0, rightLimit = 1) {
+export async function readLabelPair(worker, source, barcode, leftLimit = 0, rightLimit = 1, evidence) {
   if (!barcode?.width) return ""
   const span = barcode.width * source.width
   const center = (barcode.x + barcode.width / 2) * source.width
@@ -129,7 +129,10 @@ export async function readLabelPair(worker, source, barcode, leftLimit = 0, righ
       const gross = await amount(small)
       if (isTaxPair(net, gross)) matches.add(gross)
     }
-    if (matches.size > 1) return null
+    if (matches.size > 1) {
+      if (evidence) evidence.alternatives = Array.from(matches, String)
+      return null
+    }
     return matches.size ? String([...matches][0]) : ""
   } finally { region.width = region.height = 0 }
 }

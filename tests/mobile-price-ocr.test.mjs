@@ -129,10 +129,39 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
         calls = 0
       }
     }
+    // Two complete offers for one JAN. Neither size nor placement implies membership.
+    for (const flip of [false, true]) {
+      for (const small of [false, true]) {
+        ctx.fillStyle = "white"
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        const offers = [["980", "1078"], ["3200", "3456"]]
+        if (flip) offers.reverse()
+        offers.forEach(([net, gross], i) => {
+          const size = small && i ? 38 : 54
+          ctx.font = "bold " + size + "px Arial, sans-serif"
+          ctx.fillStyle = i ? "#992222" : "#222"
+          const y = i ? 436 : 164
+          ctx.fillText(net, 305, y)
+          ctx.fillText(gross, 305, y + Math.round(1.25 * size))
+        })
+        const evidence = {}
+        const price = await readNearbyPrices(reader, canvas, anchor, undefined, evidence)
+        results.push({ mode: "offers", price, alternatives: evidence.alternatives, calls, small, flip })
+        calls = 0
+      }
+    }
     return results
   })
   for (const mode of new Set(results.map(r => r.mode))) {
     const group = results.filter(r => r.mode === mode)
+    if (mode === "offers") {
+      t.diagnostic("Dual offer OCR " + JSON.stringify(group))
+      for (const result of group) {
+        assert.equal(result.price, null)
+        assert.deepEqual(result.alternatives?.sort(), ["1078", "3456"])
+      }
+      continue
+    }
     const valid = group.filter(r => r.expected)
     const hits = valid.filter(r => r.price === r.expected)
     const calls = group.reduce((sum, r) => sum + r.calls, 0)

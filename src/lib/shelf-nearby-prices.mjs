@@ -41,7 +41,7 @@ export function nearbyPricePairs(lines, width, height, barcode) {
   return pairs
 }
 
-export function matchNearbyPrices(pairs, readings) {
+export function matchNearbyPrices(pairs, readings, evidence) {
   const matches = new Set()
   for (const [a, b] of pairs) {
     const first = readings.get(a), second = readings.get(b)
@@ -49,18 +49,21 @@ export function matchNearbyPrices(pairs, readings) {
     const net = Math.min(first.value, second.value), gross = Math.max(first.value, second.value)
     if (net >= 30 && isTaxPair(net, gross)) matches.add(gross)
   }
-  if (matches.size > 1) return null
+  if (matches.size > 1) {
+    if (evidence) evidence.alternatives = Array.from(matches, String)
+    return null
+  }
   return matches.size ? String([...matches][0]) : ""
 }
 
 // Read only the candidate numbers in one worker call. Each crop has a separate
 // slot so a skipped or wrapped line can't shift all subsequent readings.
-export async function readNearbyPrices(worker, canvas, barcode, guide) {
+export async function readNearbyPrices(worker, canvas, barcode, guide, evidence) {
   const lines = prepareAmountLines(canvas)
-  const first = await readPairs(worker, canvas, barcode, guide, lines, true)
+  const first = await readPairs(worker, canvas, barcode, guide, lines, true, evidence)
   // Only a miss warrants another attempt. Conflicting prices always go to review.
   if (first.price !== "") return first.price
-  const second = await readPairs(worker, canvas, barcode, guide, lines, false)
+  const second = await readPairs(worker, canvas, barcode, guide, lines, false, evidence)
   if (second.price !== "" || !first.pair || !second.pair) return second.price
   return recoverPricePair(first.pair, second.pair)
 }
@@ -131,7 +134,7 @@ function sharpenJoined(data, width, slot, index) {
   }
 }
 
-async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
+async function readPairs(worker, canvas, barcode, guide, findLines, separate, evidence) {
   // The context outside the guide can contain larger numbers on adjacent tags.
   // Apply the shortlist limit only to lines actually inside the guide.
   const lines = findLines({ limit: Infinity, separate, deskew: true })
@@ -140,9 +143,9 @@ async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
       line.y + line.height <= (guide.y + guide.height) * canvas.height))
     .slice(0, 10)
   let pairs = nearbyPricePairs(lines, canvas.width, canvas.height, barcode)
-  // On large shelf tags the printed JAN, model and unit count can surround
-  // the two prices. Keep aligned large/small amounts together in the first pass.
-  if (separate) {
+  // Keep smaller competing offers when they fit in the same OCR sheet.
+  // Only prune fine print when the sheet would otherwise overflow.
+  if (separate && new Set(pairs.flat()).size > 6) {
     const span = barcode.width * canvas.width
     const aligned = amountPairs(lines, span).filter(([large, small]) =>
       large.height >= span * .28 && small.height >= span * .13 &&
@@ -228,7 +231,7 @@ async function readPairs(worker, canvas, barcode, guide, findLines, separate) {
       }
       readings.set(region, { value, confidence: line.confidence || 0 })
     }
-    const price = matchNearbyPrices(pairs, readings)
+    const price = matchNearbyPrices(pairs, readings, evidence)
     if (price !== "" || pairs.length !== 1) return { price }
     const pair = candidates.map((line, i) => ({ crop: crops[i], read: readings.get(line) }))
     return { price, pair }

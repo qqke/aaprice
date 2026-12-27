@@ -79,14 +79,14 @@ async function readPrice(worker, canvas, { priceOnly = false, barcode, evidence,
     // Keep multi-label photos on the bounded per-JAN path. Only search
     // the extra directions inside the visible guide and once per frame.
     if (boxes.length <= 1 && anchorPrice && !checkedNearby) {
-      const nearby = await readNearbyPrices(worker, canvas, anchorPrice, barcode?.guide)
+      const nearby = await readNearbyPrices(worker, canvas, anchorPrice, barcode?.guide, evidence)
       if (nearby === null) return ""
       if (nearby) {
         if (evidence) evidence.layout = "paired"
         return nearby
       }
     }
-    const pair = await readLabelPair(worker, canvas, barcode || detected, left, right)
+    const pair = await readLabelPair(worker, canvas, barcode || detected, left, right, evidence)
     if (pair === null) return ""
     if (pair) {
       if (evidence) evidence.layout = "paired"

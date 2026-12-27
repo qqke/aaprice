@@ -202,7 +202,7 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
               onClick={() => onStop("已停止扫描，请核对选中的含税价。", row)}>
             <span className="font-mono">{i === 0 && <span className="sr-only">最新扫描 </span>}{row.code.slice(0,-4)}<strong>{row.code.slice(-4)}</strong></span>
             {row.price ? <strong className="text-teal-200">✓ {yen(row.price)}</strong>
-              : row.priceMessage ? <span className="text-amber-300">{candidate && yen(candidate)} 待复核</span>
+              : row.priceMessage ? <span className="text-amber-300">{row.candidates?.length > 1 ? "多价待复核" : candidate ? yen(candidate) + " 待复核" : "待复核"}</span>
               : !row.live || row.priceEdited ? <span className="text-amber-300">待填价</span>
               : candidate ? <span className="text-amber-200">{yen(candidate)} 核对中</span>
               : <span className="text-white/75">识价中…</span>}
