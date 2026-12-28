@@ -145,13 +145,12 @@ export async function createShelfReader({ live = false } = {}) {
       if (values.some(productCode)) return withBarcodeLocation(values, locations)
     }
     if (!canvas.width || !canvas.height) return withBarcodeLocation(values, locations)
-    // EAN-13 encodes 95 modules. Low-resolution software reads can
-    // accidentally produce another valid checksum from distorted bars.
+    // ZXing doesn't expose scanline votes. Keep its two-pixel minimum.
+    // Our decoder verifies narrower symbols using three interpolated rows.
     const readableEan = (code, span) => !live || !/^\d{13}$/.test(code) || span >= 190
     // Fast zero-dependency 1D EAN/UPC scan before falling back to ZXing for QR / Code128.
     for (const item of decodeEanFromCanvas(canvas, { requireConsensus: live })) {
       const b = item.boundingBox
-      if (!readableEan(item.rawValue, b?.width)) continue
       values.push(item.rawValue)
       if (b) {
         record(item.rawValue, b.x, b.x + b.width, b.y - 10, b.y + 10)

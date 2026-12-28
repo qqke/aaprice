@@ -59,15 +59,34 @@ function isGuard(runs, idx, count, expectedUnit) {
   return min >= expectedUnit * 0.35 && max <= expectedUnit * 2.1 && max <= min * 2.8
 }
 
-function tryDecodeRuns(runs, starts, width, y, rescue, firstDark) {
+// Digits such as 2 and 8 have the same edge-to-edge distances. Reject
+// readings that would require the printed bars to grow in one digit and
+// shrink in another by more than two thirds of a module.
+function consistentInk(runs, start, unit, parity, code) {
+  let low = Infinity, high = -Infinity
+  for (let d = 0; d < 12; d++) {
+    const model = (parity[d] === "G" ? G_RUNS : L_RUNS)[code[d + 1]]
+    const base = start + 3 + d * 4 + (d >= 6 ? 5 : 0)
+    const balance = runs[base] - runs[base + 1] + runs[base + 2] - runs[base + 3]
+    const expected = model[0] - model[1] + model[2] - model[3]
+    const growth = (balance / unit - expected) * (d < 6 ? -.25 : .25)
+    low = Math.min(low, growth)
+    high = Math.max(high, growth)
+    if (high - low > 2 / 3) return false
+  }
+  return true
+}
+
+function tryDecodeRuns(runs, starts, width, y, rescue, firstDark, live) {
   // Check EAN-13 (59 runs) and EAN-8 (43 runs) from each candidate start-guard run index.
   const minRuns = rescue ? 59 : 43
   for (let i = firstDark; i + minRuns <= runs.length; i += 2) {
     const startUnit = (runs[i] + runs[i + 1] + runs[i + 2]) / 3
-    if (startUnit < 0.8 || !isGuard(runs, i, 3, startUnit)) continue
+    if (startUnit < 0.8) continue
 
     // Check quiet zone before start guard (at least ~3.0 modules if not clipped at edge)
     if (i > firstDark && runs[i - 1] < startUnit * 3.0) continue
+    if (!isGuard(runs, i, 3, startUnit)) continue
 
     for (const digitCount of [12, 8]) {
       const totalRuns = digitCount === 12 ? 59 : 43
@@ -77,7 +96,7 @@ function tryDecodeRuns(runs, starts, width, y, rescue, firstDark) {
 
       // Sharpening can create a false short EAN inside a longer code.
       // Only recover full, unclipped JAN-13 symbols at camera resolution.
-      if (rescue && (digitCount !== 12 || starts[endIdx] - starts[i] < 190 ||
+      if (rescue && (digitCount !== 12 || starts[endIdx] - starts[i] < 166 ||
           starts[i] < 3 * startUnit || width - starts[endIdx] < 3 * startUnit)) continue
 
       const half = digitCount / 2
@@ -88,6 +107,9 @@ function tryDecodeRuns(runs, starts, width, y, rescue, firstDark) {
       if (actualWidth < expectedTotalWidth * 0.55 || actualWidth > expectedTotalWidth * 1.65) continue
 
       const unit = actualWidth / (digitCount === 12 ? 95 : 67)
+      // Near two pixels per module, integer rounding alone can change
+      // a digit and still pass the checksum. Only use interpolated edges.
+      if (live && digitCount === 12 && actualWidth < 190 && !rescue) continue
       // A partial EAN-13 can look like a checksum-valid EAN-8. Its five
       // middle runs must also span five modules, not part of a digit.
       if (digitCount === 8) {
@@ -125,7 +147,8 @@ function tryDecodeRuns(runs, starts, width, y, rescue, firstDark) {
 
       // A heavily distorted symbol may pass the checksum when read backwards.
       // For sharpened bars require a close fit across all encoded digits.
-      if (rescue && error > .75 * digitCount) continue
+      if (rescue && error > (actualWidth < 190 ? 7.5 : 9)) continue
+      if (live && !rescue && digitCount === 12 && error > (actualWidth < 200 ? 0 : 6)) continue
       let code = ""
       if (digitCount === 12) {
         const first = PARITY_TO_FIRST.get(parityPattern)
@@ -140,6 +163,7 @@ function tryDecodeRuns(runs, starts, width, y, rescue, firstDark) {
       }
 
       if (code && validGtin(code)) {
+        if (live && digitCount === 12 && actualWidth < 190 && !consistentInk(runs, i, unit, parityPattern, code)) continue
         return {
           rawValue: code,
           format: digitCount === 12 ? "ean_13" : "ean_8",
@@ -151,7 +175,7 @@ function tryDecodeRuns(runs, starts, width, y, rescue, firstDark) {
   return null
 }
 
-function scanRow(luma, width, y, threshold, { runs, starts }, fractional = false) {
+function scanRow(luma, width, y, threshold, { runs, starts, live }, fractional = false) {
   runs.length = starts.length = 0
   let currentDark = luma[0] < threshold
   let runStart = 0
@@ -175,7 +199,7 @@ function scanRow(luma, width, y, threshold, { runs, starts }, fractional = false
 
   // Forward scan (start on dark runs only: index 0 if row started dark, else index 1)
   const firstDark = luma[0] < threshold ? 0 : 1
-  const forward = tryDecodeRuns(runs, starts, width, y, fractional, firstDark)
+  const forward = tryDecodeRuns(runs, starts, width, y, fractional, firstDark, live)
   if (forward) return forward
 
   // No later pass needs these run widths. Reverse in place and reflect
@@ -187,7 +211,7 @@ function scanRow(luma, width, y, threshold, { runs, starts }, fractional = false
     starts[i] = width - starts[j]
     starts[j] = width - left
   }
-  const reversed = tryDecodeRuns(runs, starts, width, y, fractional, lastDark)
+  const reversed = tryDecodeRuns(runs, starts, width, y, fractional, lastDark, live)
   if (reversed) {
     reversed.boundingBox.x = Math.max(0, width - reversed.boundingBox.x - reversed.boundingBox.width)
     return reversed
@@ -206,7 +230,7 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
   const ctx = canvas.getContext?.("2d", { willReadFrequently: true }) || canvas.getContext?.("2d")
   if (!ctx) return []
   const data = ctx.getImageData(0, 0, width, height).data
-  const scratch = { runs: [], starts: [] }
+  const scratch = { runs: [], starts: [], live: requireConsensus }
   const luma = new Uint8Array(width)
   const adjusted = new Float32Array(width)
   const radius = Math.max(12, Math.round(width / 36))
@@ -273,8 +297,16 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
     if (!match) continue
     const n = (counts.get(match.rawValue) || 0) + 1
     counts.set(match.rawValue, n)
-    if (!hits.has(match.rawValue)) hits.set(match.rawValue, match)
-    else {
+    if (!hits.has(match.rawValue)) {
+      hits.set(match.rawValue, match)
+      // Short bars may intersect just one row of the coarse grid. Check
+      // adjacent rows off that grid without rescanning the whole frame.
+      if (requireConsensus && step >= 3 && (y - rows[0]) % step === 0) {
+        const delta = Math.floor(step / 3)
+        if (y >= delta) rows.push(y - delta)
+        if (y + delta < height) rows.push(y + delta)
+      }
+    } else {
       const box = hits.get(match.rawValue).boundingBox
       box.y += (y - box.y) / n
     }
@@ -282,7 +314,13 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
 
   // Filter out single-scanline noise when multiple lines exist unless height is tiny.
   const minVotes = requireConsensus || height >= 24 ? 2 : 1
-  const confirmed = [...hits.values()].filter((item) => (counts.get(item.rawValue) || 0) >= minVotes)
+  const confirmed = [...hits.values()].filter(item => {
+    // Consecutive pixels in a short crop provide weaker evidence than
+    // spaced scanlines. Require one extra vote there and for narrow JANs.
+    const extraVote = requireConsensus && item.format === "ean_13" &&
+      ((step === 1 && height >= 24) || item.boundingBox.width < 190)
+    return counts.get(item.rawValue) >= (extraVote ? 3 : minVotes)
+  })
   if (confirmed.length) return confirmed
   // Fallback if only 1 scanline hit across the whole image (e.g. heavily tilted / thin barcode)
   return !requireConsensus && hits.size === 1 ? [...hits.values()] : []

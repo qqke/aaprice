@@ -38,7 +38,7 @@ export function prepareAmountLines(source) {
   // Pad ink with a 1px zero border so 8-neighbor flood fill never needs bounds checks or division.
   const padW = w + 2
   const ink = new Uint8Array(padW * (h + 2))
-  const stack = new Int32Array(w * h)
+  const stack = []
   const frame = { w, h, scale, gray, stride, integral, padW, ink, stack }
   return options => groupAmountLines(frame, options)
 }
@@ -83,7 +83,6 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false, 
   }
 
   const shapes = []
-  const neighbors = [-padW - 1, -padW, -padW + 1, -1, 1, padW - 1, padW, padW + 1]
   for (let y = 0; y < h; y++) {
     const base = (y + 1) * padW + 1
     for (let x = 0; x < w; x++) {
@@ -91,19 +90,29 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false, 
       if (!ink[start]) continue
       let count = 0, left = x, right = x, top = y, bottom = y, size = 1
       stack[0] = start
-      ink[start] = 0
+      // Fill a horizontal run at once. Only queue the starts of touching
+      // runs above and below, including diagonals at both ends.
       while (size) {
         const idx = stack[--size]
-        const py = (idx / padW | 0) - 1
-        const px = idx - (py + 1) * padW - 1
-        if (px < left) left = px
-        if (px > right) right = px
-        if (py < top) top = py
-        if (py > bottom) bottom = py
-        count++
-        for (let k = 0; k < 8; k++) {
-          const n = idx + neighbors[k]
-          if (ink[n]) { ink[n] = 0; stack[size++] = n }
+        if (!ink[idx]) continue
+        let a = idx, b = idx
+        while (ink[a - 1]) a--
+        while (ink[b + 1]) b++
+        const row = idx / padW | 0
+        const origin = row * padW + 1
+        left = Math.min(left, a - origin)
+        right = Math.max(right, b - origin)
+        top = Math.min(top, row - 1)
+        bottom = Math.max(bottom, row - 1)
+        count += b - a + 1
+        for (let j = a; j <= b; j++) ink[j] = 0
+        for (let dy = -padW; dy <= padW; dy += 2 * padW) {
+          const end = b + 1 + dy
+          for (let j = a - 1 + dy; j <= end; j++) {
+            if (!ink[j]) continue
+            stack[size++] = j
+            while (j < end && ink[j + 1]) j++
+          }
         }
       }
       const height = bottom - top + 1, width = right - left + 1

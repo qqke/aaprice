@@ -114,3 +114,39 @@ test("an empty native detection still allows a software JAN read on the same fra
     else globalThis.BarcodeDetector = original
   }
 })
+
+test("a short barcode between grid rows needs confirmation from a different row", () => {
+  const { canvas, code } = sample(42, 3, .45, 20, 720)
+  const data = canvas.getContext().getImageData().data
+  const stride = canvas.width * 4
+  // The coarse grid checks 351, 360 and 369. Only 360 intersects these bars.
+  const row = data.slice(360 * stride, 361 * stride)
+  data.fill(255)
+  data.set(row, 360 * stride)
+  const read = () => decodeEanFromCanvas(canvas, { requireConsensus: true })
+  assert.deepEqual(read(), [])
+  data.set(row, 363 * stride)
+  assert.deepEqual(read().map(hit => hit.rawValue), [code])
+})
+
+test("interpolated JANs near two pixels per module reject false products and invalid checksums", () => {
+  let correct = 0
+  const cases = Array.from({ length: 128 }, (_, n) => [7000 + n, 1.76, 1.98])
+  // Distorted symbols that can give another valid checksum in integer or sharpened reads.
+  for (const i of [10038, 21756, 35840]) cases.push([i, 1.74, 1.99])
+  for (const i of [10275, 10604, 21378, 22714, 35748]) cases.push([i, 2.02, 3.98])
+  for (const [i, lo, hi] of cases) {
+    const unit = lo + (hi - lo) * ((i * 173) % 997) / 997
+    const blur = unit * (.17 + ((i * 31) % 46) / 100)
+    for (const bad of [false, true]) {
+      const { canvas, code } = sample(i, unit, blur, (i * 51) % 121, 48, bad, false, i % 3 === 0)
+      if (i % 2) new Uint32Array(canvas.getContext().getImageData().data.buffer).reverse()
+      const hits = decodeEanFromCanvas(canvas, { requireConsensus: true })
+      if (!hits.length) continue
+      assert.equal(bad, false, `accepted invalid JAN ${code}`)
+      assert.deepEqual(hits.map(hit => hit.rawValue), [code])
+      if (i < 7128 && hits[0].boundingBox.width < 190) correct++
+    }
+  }
+  assert.ok(correct >= 70, `only ${correct} of 128 narrow symbols decoded`)
+})
