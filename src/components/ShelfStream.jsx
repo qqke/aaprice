@@ -107,7 +107,7 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
           if (stopped) return
           if (pause.current) return schedule(120)
           const started = performance.now()
-          let interval = started < activeUntil ? 60 : 110
+          let interval
           try {
             const crop = getBarcodeCrop(video.videoWidth, video.videoHeight,
               video.getBoundingClientRect(), guideRef.current.getBoundingClientRect())
@@ -174,7 +174,13 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
           } catch {
             if (!stopped) setMessage("当前画面识别失败，请移近价签或使用拍照。")
           }
-          schedule(interval - (performance.now() - started))
+          const elapsed = performance.now() - started
+          // At 20 fps a 60 ms gate skips the next camera frame. During
+          // quick handoffs use it if the last decode left enough headroom.
+          // Keep the lower rate on busy phones and timer-based previews.
+          const activeInterval = video.requestVideoFrameCallback && elapsed < 18 ? 45 : 60
+          interval ??= started < activeUntil ? activeInterval : 110
+          schedule(interval - elapsed)
         }
         schedule(0)
       } catch (error) {
