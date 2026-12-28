@@ -460,7 +460,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     if (!capture || capture.closed) return { done: true, message: "已拍下，继续扫下一件" }
     if (capture.row.code !== code || capture.row.store.id !== selectedStore?.id) return
     if (capture.frames.some(frame => frame.time === frameTime)) return
-    const copy = makeShelfPriceImage(image)
+    const copy = makeShelfPriceImage(image, barcode)
     capture.add({ time: frameTime, image: copy, barcode, score: sharpness(copy, barcode) })
     if (capture.closed) {
       return { done: true, message: "已拍下，继续扫下一件" }

@@ -134,7 +134,7 @@ test("interpolated JANs near two pixels per module reject false products and inv
   const cases = Array.from({ length: 128 }, (_, n) => [7000 + n, 1.76, 1.98])
   // Distorted symbols that can give another valid checksum in integer or sharpened reads.
   for (const i of [10038, 21756, 35840]) cases.push([i, 1.74, 1.99])
-  for (const i of [10275, 10604, 21378, 22714, 35748]) cases.push([i, 2.02, 3.98])
+  for (const i of [10275, 10604, 21378, 22714, 35748, 58586, 83285, 83552, 83794, 84070]) cases.push([i, 2.02, 3.98])
   for (const [i, lo, hi] of cases) {
     const unit = lo + (hi - lo) * ((i * 173) % 997) / 997
     const blur = unit * (.17 + ((i * 31) % 46) / 100)
@@ -148,5 +148,40 @@ test("interpolated JANs near two pixels per module reject false products and inv
       if (i < 7128 && hits[0].boundingBox.width < 190) correct++
     }
   }
-  assert.ok(correct >= 70, `only ${correct} of 128 narrow symbols decoded`)
+  assert.ok(correct >= 112, `only ${correct} of 128 narrow symbols decoded`)
+})
+
+test("diagonal rescue keeps separate votes and returns the JAN centre in the original frame", () => {
+  const width = 480, height = 240
+  const data = new Uint32Array(width * height)
+  const frame = { width, height, getContext: () => ({
+    getImageData: () => ({ data: new Uint8ClampedArray(data.buffer) }),
+  }) }
+  function add(i, centre, tilt, bad = false) {
+    const { canvas, code } = sample(i, 3, .75, 45, 48, bad)
+    const src = new Uint32Array(canvas.getContext().getImageData().data.buffer)
+    for (let x = 0; x < width; x++) {
+      const y = centre + Math.round((x - width / 2) * tilt)
+      for (let j = -12; j <= 12; j++) data[x + (y + j) * width] = src[x + (24 + j) * width]
+    }
+    return code
+  }
+  const read = () => decodeEanFromCanvas(frame, { requireConsensus: true })
+  for (const slope of [-.21, -.14, .14, .21]) {
+    data.fill(0xffffffff)
+    const code = add(21, 120, slope)
+    const [hit] = read()
+    assert.equal(hit?.rawValue, code)
+    assert.equal(Math.sign(hit.slope), Math.sign(slope))
+    const box = hit.boundingBox
+    const expectedY = 120 + (box.x + box.width / 2 - width / 2) * slope
+    assert.ok(Math.abs(box.y - expectedY) < 10)
+    data.fill(0xffffffff)
+    add(21, 120, slope, true)
+    assert.deepEqual(read(), [])
+  }
+  data.fill(0xffffffff)
+  const a = add(12, 62, .18)
+  const b = add(71, 178, -.18)
+  assert.deepEqual(read().map(hit => hit.rawValue).sort(), [a,b].sort())
 })

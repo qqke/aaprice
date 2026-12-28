@@ -26,7 +26,8 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
     tessedit_char_whitelist: "0123456789,. ",
   })
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
-  const modules = ["shelf-nearby-prices.mjs", "shelf-price-regions.mjs", "tax-price.mjs"]
+  const modules = ["shelf-nearby-prices.mjs", "shelf-price-regions.mjs", "tax-price.mjs",
+    "admin-shelf-scan.mjs", "barcode-scanner.mjs", "ean-decoder.mjs", "shelf-barcodes.mjs", "gtin.mjs", "logger.mjs"]
   await page.route("**/*", route => {
     const path = new URL(route.request().url()).pathname.slice(1)
     if (!path) return route.fulfill({ contentType: "text/html", body: "<!doctype html>" })
@@ -150,6 +151,39 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
         calls = 0
       }
     }
+    // Read a real JAN before deskewing the matching price. A second offer
+    // outside the guide must never enter the rotated exposure.
+    const { createShelfReader, makeShelfPriceImage } = await import("/admin-shelf-scan.mjs")
+    Object.defineProperty(globalThis, "BarcodeDetector", { value: undefined, configurable: true })
+    const read = await createShelfReader({ live: true })
+    const bits = "10100010110100111001100100100110100001001110101010100111010100001000100100100011101001011100101"
+    for (const angle of [-12, -8, 8, 12]) {
+      ctx.fillStyle = "white"
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.fillStyle = "#222"
+      ctx.font = "bold 54px Arial, sans-serif"
+      ctx.textAlign = "center"
+      ctx.fillText("980", 85, 280)
+      ctx.fillText("1078", 85, 348)
+      ctx.save()
+      ctx.translate(400, 320)
+      ctx.rotate(angle * Math.PI / 180)
+      for (let x = 0; x < bits.length; x++) {
+        if (bits[x] === "1") ctx.fillRect(x * 4 - 190, -15, 4, 30)
+      }
+      ctx.fillText("3200", 0, -150)
+      ctx.fillText("3456", 0, -82)
+      ctx.restore()
+      const { code, barcode } = await read(canvas)
+      if (code !== "4901234567894" || Math.sign(barcode?.slope) !== Math.sign(angle)) {
+        throw new Error("Failed to read rotated JAN at " + angle)
+      }
+      barcode.guide = { x: .21, y: .1, width: .58, height: .8 }
+      const upright = makeShelfPriceImage(canvas, barcode)
+      const price = await readNearbyPrices(reader, upright, barcode, barcode.guide)
+      results.push({ mode: "rotatedJAN", side: "above", net: "3200", price, calls, expected: "3456", angle })
+      calls = 0
+    }
     return results
   })
   for (const mode of new Set(results.map(r => r.mode))) {
@@ -167,7 +201,7 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
     const calls = group.reduce((sum, r) => sum + r.calls, 0)
     t.diagnostic("OCR fixture " + mode + " correct " + hits.length + "/" + valid.length +
       " calls " + calls + " misses " + valid.filter(r => !r.price).map(r => r.side[0] + r.net + "(" + r.calls + ")").join(","))
-    const minimum = { clear: 8, tilt: 11, glare: 11, motion: 8, combined: 11, small: 4 }
+    const minimum = { clear: 8, tilt: 11, glare: 11, motion: 8, combined: 11, small: 4, rotatedJAN: 4 }
     assert.ok(hits.length >= minimum[mode], JSON.stringify(group))
   }
   assert.deepEqual(results.filter(r => r.price && r.price !== r.expected), [])

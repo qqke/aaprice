@@ -85,3 +85,22 @@ test("carries the detected linear barcode position into price matching and flags
   assert.equal(ambiguous.code, "")
   assert.equal(ambiguous.multiple, true)
 })
+
+test("live native JAN detection only deskews when both long edges agree", async t => {
+  const original = globalThis.BarcodeDetector
+  t.after(() => { if (original) globalThis.BarcodeDetector = original; else delete globalThis.BarcodeDetector })
+  const box = { x: 10, y: 20, width: 240, height: 80 }
+  const points = [{x:10,y:20}, {x:250,y:68}, {x:250,y:100}, {x:10,y:52}]
+  globalThis.BarcodeDetector = class {
+    static async getSupportedFormats() { return ["ean_13"] }
+    async detect() { return [{ rawValue: "4901234567894", format: "ean_13", boundingBox: box, cornerPoints: points }] }
+  }
+  const frame = { width: 400, height: 240 }
+  const read = await createShelfReader({ live: true })
+  assert.equal((await read(frame)).barcode.slope, .2)
+  points.reverse()
+  assert.equal((await read(frame)).barcode.slope, .2)
+  assert.equal((await (await createShelfReader())(frame)).barcode.slope, undefined)
+  points[0].y += 24
+  assert.equal((await read(frame)).barcode.slope, undefined)
+})

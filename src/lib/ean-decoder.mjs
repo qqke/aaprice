@@ -77,10 +77,10 @@ function consistentInk(runs, start, unit, parity, code) {
   return true
 }
 
-function tryDecodeRuns(runs, starts, width, y, rescue, firstDark, live) {
+function tryDecodeRuns({ runs, starts, count, live }, width, y, rescue, firstDark) {
   // Check EAN-13 (59 runs) and EAN-8 (43 runs) from each candidate start-guard run index.
   const minRuns = rescue ? 59 : 43
-  for (let i = firstDark; i + minRuns <= runs.length; i += 2) {
+  for (let i = firstDark; i + minRuns <= count; i += 2) {
     const startUnit = (runs[i] + runs[i + 1] + runs[i + 2]) / 3
     if (startUnit < 0.8) continue
 
@@ -90,9 +90,9 @@ function tryDecodeRuns(runs, starts, width, y, rescue, firstDark, live) {
 
     for (const digitCount of [12, 8]) {
       const totalRuns = digitCount === 12 ? 59 : 43
-      if (i + totalRuns > runs.length) continue
+      if (i + totalRuns > count) continue
       const endIdx = i + totalRuns
-      if (endIdx < runs.length && runs[endIdx] < startUnit * 3.0) continue
+      if (endIdx < count && runs[endIdx] < startUnit * 3.0) continue
 
       // Sharpening can create a false short EAN inside a longer code.
       // Only recover full, unclipped JAN-13 symbols at camera resolution.
@@ -117,7 +117,7 @@ function tryDecodeRuns(runs, starts, width, y, rescue, firstDark, live) {
         // Interior digit gaps can be four modules wide. A real quiet zone
         // must be wider when the image contains ink on that side.
         if ((i > firstDark && runs[i - 1] < 4.5 * unit) ||
-            (endIdx < runs.length - 1 && runs[endIdx] < 4.5 * unit)) continue
+            (endIdx < count - 1 && runs[endIdx] < 4.5 * unit)) continue
       }
       if (!isGuard(runs, centerIdx, 5, unit) || !isGuard(runs, endGuardIdx, 3, unit)) continue
 
@@ -175,8 +175,9 @@ function tryDecodeRuns(runs, starts, width, y, rescue, firstDark, live) {
   return null
 }
 
-function scanRow(luma, width, y, threshold, { runs, starts, live }, fractional = false) {
-  runs.length = starts.length = 0
+function scanRow(luma, width, y, threshold, scratch, fractional = false) {
+  const { runs, starts } = scratch
+  let count = 0
   let currentDark = luma[0] < threshold
   let runStart = 0
   for (let x = 1; x < width; x++) {
@@ -185,33 +186,38 @@ function scanRow(luma, width, y, threshold, { runs, starts, live }, fractional =
       // A two-pixel module can lose half its width to integer rounding.
       // Interpolate crossings only on the signed, sharpened signal.
       const edge = fractional ? x - .5 + (threshold - luma[x - 1]) / (luma[x] - luma[x - 1]) : x
-      runs.push(edge - runStart)
-      starts.push(runStart)
+      runs[count] = edge - runStart
+      starts[count++] = runStart
       currentDark = dark
       runStart = edge
     }
   }
-  runs.push(width - runStart)
-  starts.push(runStart)
-  starts.push(width)
+  runs[count] = width - runStart
+  starts[count++] = runStart
+  starts[count] = width
+  scratch.count = count
 
-  if (runs.length < (fractional ? 59 : 43)) return null
+  if (count < (fractional ? 59 : 43)) return null
 
   // Forward scan (start on dark runs only: index 0 if row started dark, else index 1)
   const firstDark = luma[0] < threshold ? 0 : 1
-  const forward = tryDecodeRuns(runs, starts, width, y, fractional, firstDark, live)
+  const forward = tryDecodeRuns(scratch, width, y, fractional, firstDark)
   if (forward) return forward
 
   // No later pass needs these run widths. Reverse in place and reflect
   // the existing edge coordinates instead of allocating three row copies.
-  runs.reverse()
+  for (let i = 0, j = count - 1; i < j; i++, j--) {
+    const left = runs[i]
+    runs[i] = runs[j]
+    runs[j] = left
+  }
   const lastDark = currentDark ? 0 : 1
-  for (let i = 0, j = runs.length; i <= j; i++, j--) {
+  for (let i = 0, j = count; i <= j; i++, j--) {
     const left = starts[i]
     starts[i] = width - starts[j]
     starts[j] = width - left
   }
-  const reversed = tryDecodeRuns(runs, starts, width, y, fractional, lastDark, live)
+  const reversed = tryDecodeRuns(scratch, width, y, fractional, lastDark)
   if (reversed) {
     reversed.boundingBox.x = Math.max(0, width - reversed.boundingBox.x - reversed.boundingBox.width)
     return reversed
@@ -230,25 +236,54 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
   const ctx = canvas.getContext?.("2d", { willReadFrequently: true }) || canvas.getContext?.("2d")
   if (!ctx) return []
   const data = ctx.getImageData(0, 0, width, height).data
-  const scratch = { runs: [], starts: [], live: requireConsensus }
+  // At most one run per pixel. Reuse the active prefix for every
+  // threshold and scanline, retaining subpixel precision at the guards.
+  const scratch = {
+    runs: new Float64Array(width), starts: new Float64Array(width + 1),
+    count: 0, live: requireConsensus,
+  }
   const luma = new Uint8Array(width)
   const adjusted = new Float32Array(width)
+  const sharpened = requireConsensus && new Float32Array(width)
   const radius = Math.max(12, Math.round(width / 36))
 
-  // Keep two scanlines inside short shelf barcodes even on tall viewfinders.
-  // Convert only sampled rows and reuse a single luminance buffer.
+  const frame = { data, width, height, scratch, luma, adjusted, sharpened, radius, first: height, last: -1 }
+  const level = decodeRows(frame, 0)
+  if (level.length || !requireConsensus || frame.last < 0 || height < 120) return level
+
+  // A horizontal row can leave a short, tilted JAN before the last
+  // digit. Probe both directions in the same exposure, never combine
+  // votes across angles or copy/rotate the full camera image.
+  const codes = new Map()
+  for (const slope of [.18, -.18]) {
+    for (const hit of decodeRows(frame, slope)) codes.set(hit.rawValue, hit)
+  }
+  return [...codes.values()]
+}
+
+function decodeRows(frame, slope) {
+  const { data, width, height, scratch, luma, adjusted, sharpened, radius } = frame
+  const requireConsensus = scratch.live
   const counts = new Map()
   const hits = new Map()
-  const step = Math.max(1, Math.min(requireConsensus ? 9 : height, Math.ceil(height / 64)))
+  const step = slope ? 8 : Math.max(1, Math.min(requireConsensus ? 9 : height, Math.ceil(height / 64)))
   const rows = []
   for (let y = Math.floor(height * 0.5); y < height; y += step) rows.push(y)
   for (let y = Math.floor(height * 0.5) - step; y >= 0; y -= step) rows.push(y)
 
+  const offsets = slope && new Int32Array(width)
+  if (slope) {
+    for (let x = 0; x < width; x++) offsets[x] = Math.round((x - width / 2) * slope) * width * 4
+  }
+  const reach = Math.ceil(Math.abs(slope) * width / 2) + step
   let previous
   for (const y of rows) {
-    let identical = y !== rows[0], low = 255, high = 0
+    if (slope && (y < frame.first - reach || y > frame.last + reach)) continue
+    let identical = previous !== undefined, low = 255, high = 0
     for (let i = 0, p = y * width * 4; i < width; i++, p += 4) {
-      const value = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8
+      const k = slope ? p + offsets[i] : p
+      const value = slope && (k < 0 || k >= data.length) ? 255 :
+        (data[k] * 77 + data[k + 1] * 150 + data[k + 2] * 29) >> 8
       if (value !== luma[i]) identical = false
       luma[i] = value
       if (value < low) low = value
@@ -278,23 +313,45 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
         sum -= luma[x - radius]
       }
       match = scanRow(adjusted, width, y, -5, scratch)
+      // A tilted symbol may show only a short section on each level row.
+      if (!slope && scratch.count >= 18 && high - low >= 32) {
+        frame.first = Math.min(frame.first, y)
+        frame.last = Math.max(frame.last, y)
+      }
       // Rescue defocused phone frames without another full image or canvas.
       // Use only rows with stripe detail, and require independent scanline votes.
-      if (!match && requireConsensus && scratch.runs.length >= 29 && high - low >= 32) {
+      if (!match && requireConsensus && scratch.count >= 29 && high - low >= 32) {
         // Strong sharpening helps high-contrast blur, but can turn sensor
         // noise into bars. Sample local contrast, ignoring broad shadows.
         let strength = 1.3
         for (let x = 8; x < width; x += 4) {
           if (Math.abs(luma[x] - luma[x - 8]) >= 104) { strength = 2.6; break }
         }
+        sharpened.set(adjusted)
         for (let x = 2; x < width - 2; x++) {
-          adjusted[x] += strength * (luma[x] - (luma[x - 2] + luma[x + 2]) / 2)
+          sharpened[x] += strength * (luma[x] - (luma[x - 2] + luma[x + 2]) / 2)
         }
-        match = scanRow(adjusted, width, y, 0, scratch, true)
+        match = scanRow(sharpened, width, y, 0, scratch, true)
+        // A two-pixel filter can cross the next bar on fine print. Retry
+        // only stripe-rich rows with immediate neighbours and a darker
+        // threshold. Wider codes can produce a false match at this scale.
+        if (!match && scratch.count >= 43) {
+          for (let x = 1; x < width - 1; x++) {
+            adjusted[x] += 2 * (2 * luma[x] - luma[x - 1] - luma[x + 1])
+          }
+          match = scanRow(adjusted, width, y, -10, scratch, true)
+          if (match && match.boundingBox.width >= 285) match = null
+        }
       }
     }
-    previous = match
+    previous = match || null
     if (!match) continue
+    if (slope) {
+      const { x, width: span } = match.boundingBox
+      const mid = y + (x + span / 2 - width / 2) * slope
+      const rise = Math.abs(span * slope) / 2
+      if (match.format !== "ean_13" || span < 190 || mid < rise || mid + rise >= height) continue
+    }
     const n = (counts.get(match.rawValue) || 0) + 1
     counts.set(match.rawValue, n)
     if (!hits.has(match.rawValue)) {
@@ -321,6 +378,13 @@ export function decodeEanFromCanvas(canvas, { requireConsensus = false } = {}) {
       ((step === 1 && height >= 24) || item.boundingBox.width < 190)
     return counts.get(item.rawValue) >= (extraVote ? 3 : minVotes)
   })
+  if (slope) {
+    for (const hit of confirmed) {
+      const box = hit.boundingBox
+      box.y += slope * (box.x + box.width / 2 - width / 2)
+      hit.slope = slope
+    }
+  }
   if (confirmed.length) return confirmed
   // Fallback if only 1 scanline hit across the whole image (e.g. heavily tilted / thin barcode)
   return !requireConsensus && hits.size === 1 ? [...hits.values()] : []

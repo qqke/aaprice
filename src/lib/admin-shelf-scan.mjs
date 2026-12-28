@@ -109,6 +109,21 @@ function sharpenBars(canvas) {
   ctx.putImageData(pixels, 0, 0)
 }
 
+// Native detectors can return corners in either reading direction.
+// Only deskew when the two long edges agree on a modest tilt.
+function barcodeSlope(points, width) {
+  if (points?.length !== 4 || !(width > 0)) return
+  const slopes = []
+  for (let i = 0; i < 4; i++) {
+    const a = points[i], b = points[(i + 1) % 4]
+    const dx = b?.x - a?.x
+    if (Math.abs(dx) >= width * .7) slopes.push((b.y - a.y) / dx)
+  }
+  if (slopes.length !== 2 || Math.abs(slopes[0] - slopes[1]) > .05) return
+  const slope = (slopes[0] + slopes[1]) / 2
+  if (Math.abs(slope) >= .10 && Math.abs(slope) <= .28) return slope
+}
+
 export async function createShelfReader({ live = false } = {}) {
   let detector
   try {
@@ -124,19 +139,20 @@ export async function createShelfReader({ live = false } = {}) {
     if (!canvas) return classifyShelfCodes([])
     let values = []
     const locations = new Map()
-    function record(code, x0, x1, y0, y1) {
+    function record(code, x0, x1, y0, y1, slope) {
       if (x1 - x0 < 8 || x1 - x0 < 1.4 * (y1 - y0) || !canvas.width || !canvas.height) return
       const parsed = productCode(code)
       if (!parsed) return
       locations.set(parsed, { x: x0 / canvas.width, width: (x1 - x0) / canvas.width,
-        y: (y0 + y1) / (2 * canvas.height) })
+        y: (y0 + y1) / (2 * canvas.height), ...(slope ? { slope } : {}) })
     }
     if (detector) {
       try {
         const items = await detector.detect(canvas)
         values = items.map(item => item.rawValue)
-        for (const { boundingBox: b, rawValue, format } of items) {
-          if (b && format !== "qr_code") record(rawValue, b.x, b.x + b.width, b.y, b.y + b.height)
+        for (const { boundingBox: b, rawValue, format, cornerPoints } of items) {
+          if (b && format !== "qr_code") record(rawValue, b.x, b.x + b.width, b.y, b.y + b.height,
+            live ? barcodeSlope(cornerPoints, b.width) : undefined)
         }
       } catch (error) {
         logDiagnostic("shelf-reader", "warn", "barcode_detector_failed", { error })
@@ -153,7 +169,7 @@ export async function createShelfReader({ live = false } = {}) {
       const b = item.boundingBox
       values.push(item.rawValue)
       if (b) {
-        record(item.rawValue, b.x, b.x + b.width, b.y - 10, b.y + 10)
+        record(item.rawValue, b.x, b.x + b.width, b.y - 10, b.y + 10, item.slope)
       }
     }
     if (values.some(productCode)) return withBarcodeLocation(values, locations)
@@ -242,7 +258,7 @@ export function parseShelfList(text, { keepInvalid = false } = {}) {
 
 export const validShelfPrice = (value) => /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= MAX_SHELF_PRICE_YEN
 
-export function makeShelfPriceImage(original) {
+export function makeShelfPriceImage(original, barcode) {
   if (!original?.width || !original?.height) throw new RangeError("makeShelfPriceImage requires a non-empty image")
   const canvas = document.createElement("canvas")
   const scale = Math.min(1, 1200 / Math.max(original.width, original.height))
@@ -250,7 +266,22 @@ export function makeShelfPriceImage(original) {
   canvas.height = Math.max(1, Math.round(original.height * scale))
   const context = canvas.getContext("2d", { alpha: false })
   // Preserve red and black ink until the printed price rows have been located.
-  context.drawImage(original, 0, 0, canvas.width, canvas.height)
+  if (barcode?.slope && barcode.guide) {
+    // Rotate around the JAN so its normalized anchor stays valid. Use
+    // only pixels inside the guide to avoid pulling in adjacent offers.
+    const guide = barcode.guide
+    const cx = (barcode.x + barcode.width / 2) * canvas.width
+    const cy = barcode.y * canvas.height
+    context.fillStyle = "white"
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.translate(cx, cy)
+    context.rotate(-Math.atan(barcode.slope))
+    context.drawImage(original, guide.x * original.width, guide.y * original.height,
+      guide.width * original.width, guide.height * original.height,
+      guide.x * canvas.width - cx, guide.y * canvas.height - cy,
+      guide.width * canvas.width, guide.height * canvas.height)
+    context.resetTransform()
+  } else context.drawImage(original, 0, 0, canvas.width, canvas.height)
   return canvas
 }
 
