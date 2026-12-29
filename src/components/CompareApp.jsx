@@ -47,6 +47,7 @@ import {
   formatUnitPrice,
   getBasketSummary,
   getBestSingleStoreBasket,
+  bestSplit,
   getStoreBaskets,
   getCatalogPrice,
   getClosestOffer,
@@ -170,7 +171,8 @@ const ProductCard = memo(function ProductCard({ product, featured, selected, sel
               </Button>
             </div>
             {hasPrices && <p className="text-xs leading-relaxed text-muted-foreground">{sourceCount} 家门店 · {getPriceFreshness(sampledAt).label}{stats.saving > 0 && <strong className="text-primary"> · 差 {formatPrice(stats.saving)}</strong>}</p>}
-            {closest && <p className="mt-1 text-xs text-muted-foreground">最近 {closest.name} · {formatDistance(closest.distance)}</p>}
+            {stats.bestOffer && <p className="mt-1 text-xs">最低价来自 {stats.bestOffer.name}</p>}
+            {closest && <p className="mt-1 text-xs text-muted-foreground">最近 {closest.name} · {formatPrice(closest.price)}{closest.member && " 会员价"} · {formatDistance(closest.distance)}</p>}
             {/軽減税率/.test(product.category) && <p className="mt-1 text-xs text-muted-foreground">来源标注：轻减税率</p>}
           </div>
         </div>
@@ -192,14 +194,19 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
       return
     }
     if (!supabaseConfigured) return
+    let slots = 4 - selectedProducts.filter(p => priceLoading[p.id]).length
     for (const { id, offers } of selectedProducts) {
+      if (slots <= 0) break
       if (offers.length || priceChecked[id] || priceLoading[id] || attempted.current.has(id)) continue
+      slots--
       attempted.current.add(id)
       void onLoadPrices(id)
     }
   }, [open, selectedProducts, priceChecked, priceLoading, onLoadPrices])
   const storeBaskets = useMemo(() => missingCount || selectedProducts.length < 2 ? [] : getStoreBaskets(selectedProducts), [missingCount, selectedProducts])
   const singleStore = getBestSingleStoreBasket(selectedProducts, storeBaskets)
+  const split = useMemo(() => missingCount || selectedProducts.some(p => !p.offers.length) ? null :
+    bestSplit(selectedProducts, singleStore?.total), [missingCount, selectedProducts, singleStore?.total])
   const visibleRows = comparisonRows.filter(([, value]) => selectedProducts.some((product) => value(product)))
   const commercialByProduct = useMemo(() => new Map(commercialOffers.map((offer) => [String(offer.product_id), offer])), [commercialOffers])
 
@@ -242,9 +249,23 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className={`flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 ${selectedProducts.length <= 1 ? "sm:max-w-xl" : "sm:max-w-5xl"}`} onCloseAutoFocus={(event) => { event.preventDefault(); (document.getElementById("view-compare") || document.getElementById("product-search"))?.focus() }}>
-        <DialogHeader className="shrink-0 border-b bg-muted/35 px-4 py-4 text-left"><div className="flex items-start justify-between gap-4 pr-8"><div><DialogTitle className="text-xl">比价清单</DialogTitle><DialogDescription className="mt-1">合计仅统计已查到报价的商品。</DialogDescription>{(shareStatus || commercialStatus) && <p className="mt-2 text-xs text-muted-foreground" role="status">{commercialStatus || shareStatus}</p>}</div><Button className="shrink-0" variant="outline" size="sm" onClick={shareList} disabled={!selectedProducts.length || missingCount > 0}><Share2 />分享</Button></div></DialogHeader>
+        <DialogHeader className="shrink-0 border-b bg-muted/35 px-4 py-4 text-left"><div className="flex items-start justify-between gap-4 pr-8"><div><DialogTitle className="text-xl">比价清单</DialogTitle><DialogDescription className="mt-1">每种商品按一件计算，最多选 {MAX_COMPARE} 件。缺价商品不计入小计。</DialogDescription>{(shareStatus || commercialStatus) && <p className="mt-2 text-xs text-muted-foreground" role="status">{commercialStatus || shareStatus}</p>}</div><Button className="shrink-0" variant="outline" size="sm" onClick={shareList} disabled={!selectedProducts.length || missingCount > 0}><Share2 />分享</Button></div></DialogHeader>
         <div className="min-h-0 overflow-auto px-4 pb-6 sm:px-6">
           {summary.pricedCount > 0 && <div className="flex flex-wrap gap-x-8 gap-y-3 pt-3"><div><p className="text-xs text-muted-foreground">{summary.pricedCount < summary.totalCount + missingCount ? "已报价商品小计" : "逐件最低合计"}{memberMinimum && " · 含会员价"}</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(summary.minimumTotal)}</p></div>{summary.visibleSaving > 0 && <div><p className="text-xs text-muted-foreground">可见差价合计</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(summary.visibleSaving)}</p></div>}{selectedProducts.length > 1 && singleStore && <div><p className="text-xs text-muted-foreground">一店购最低</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(singleStore.total)}</p><p className="mt-1 break-words text-xs text-muted-foreground">{singleStore.name}{singleStore.premium > 0 && ` · 多 ${formatPrice(singleStore.premium)}`}{singleStore.includesMemberPrice && " · 含会员价"}</p><Button asChild variant="link" size="sm" className="-ml-3 mt-1"><a href={getMapUrl(singleStore)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "compare_list", store_id: singleStore.id, item_count: selectedProducts.length }).catch(() => {})}><MapPin />地图查看</a></Button></div>}<p className="w-full text-xs text-muted-foreground">已查价 {summary.pricedCount}/{summary.totalCount + missingCount} 件{selectedProducts.length > 1 && !singleStore && (summary.pricedCount < summary.totalCount + missingCount ? " · 全部查价后计算一店购" : " · 暂无共同实体店")}</p></div>}
+          {split && <details className="mt-3 rounded-xl border bg-background p-3 text-sm">
+            <summary className="cursor-pointer font-semibold">两店分购 {formatPrice(split.total)}
+              {singleStore && <span className="text-primary"> · 比一店购省 {formatPrice(singleStore.total - split.total)}</span>}
+              {split.groups.some(g => g.lines.some(l => l.quote.member)) && " · 含会员价"}
+            </summary>
+            {split.groups.map(({ store, lines }) => <section key={store.id} className="mt-3">
+              <a href={getMapUrl(store)} target="_blank" rel="noreferrer" className="font-semibold underline">{store.name} · {lines.length} 件 ↗</a>
+              {lines.map(({ product, quote }) => <p key={product.id} className="mt-1 flex justify-between gap-2">
+                <span className="min-w-0 break-words">{product.name}</span>
+                <span className="shrink-0">{quote.member && "会员 "}{formatPrice(quote.price)}</span>
+              </p>)}
+            </section>)}
+            <p className="mt-2 text-xs text-muted-foreground">按每件各买一份计算，未计交通费。到店前请确认库存和价格。</p>
+          </details>}
           {storeBaskets.length > 0 && <details className="mt-3 rounded-xl border px-3 text-sm">
             <summary className="cursor-pointer py-3 font-medium">查看各店报价覆盖 · {storeBaskets.length} 家</summary>
             <ul className="divide-y">{storeBaskets.map(store => <li key={store.id} className="flex items-center justify-between gap-3 py-3">

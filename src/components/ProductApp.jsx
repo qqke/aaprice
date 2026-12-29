@@ -32,7 +32,7 @@ import {
   submitStorePrice,
   toggleFavorite,
 } from "@/lib/aprice-api.mjs"
-import { distanceKm, formatDistance, formatPrice, formatUnitPrice, getClosestOffer, getMapUrl, getPriceFreshness, getPriceStats, isOnlineStore, sanitizeCompareSelection } from "@/lib/products.mjs"
+import { shelfBenchmark, distanceKm, formatDistance, formatPrice, formatUnitPrice, getClosestOffer, getMapUrl, getPriceFreshness, getPriceStats, isOnlineStore, sanitizeCompareSelection } from "@/lib/products.mjs"
 import { appPath } from "@/lib/paths.mjs"
 
 const formatDate = (value) => value ? new Intl.DateTimeFormat("ja-JP", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "未知"
@@ -173,9 +173,12 @@ export default function ProductApp() {
   const offers = useMemo(() => offersFromPriceRows(priceRows).map((offer) => location && !isOnlineStore(offer) && Number.isFinite(offer.lat) && Number.isFinite(offer.lng) ? { ...offer, distance: distanceKm(location.lat, location.lng, offer.lat, offer.lng) } : offer), [priceRows, location])
   const pricedProduct = product ? { ...product, offers } : null
   const stats = pricedProduct ? getPriceStats(pricedProduct) : null
-  const closestOfferId = getClosestOffer({ offers }, location)?.id || null
+  const closest = getClosestOffer({ offers }, location)
+  const closestOfferId = closest?.id || null
   const recommendedOffer = offers.find(({ id }) => String(id) === String(closestOfferId)) || stats?.bestOffer
 
+  const [observed, setObserved] = useState(/^\d+$/.test(scannedPrice) ? scannedPrice : "")
+  const benchmark = useMemo(() => shelfBenchmark(offers, observed), [offers, observed])
   const freshness = getPriceFreshness(stats?.bestOffer?.sampledAt || pricePreview?.latestCollectedAt)
   const unitPrice = stats?.bestOffer && product.pack !== "规格未登记" ? formatUnitPrice(pricedProduct) : null
   const canSortNearby = offers.length > 1 && offers.some(offer => Number.isFinite(offer.lat) && Number.isFinite(offer.lng))
@@ -320,6 +323,22 @@ export default function ProductApp() {
                 {unitPrice && unitPrice !== "待查询" && <p>{unitPrice}</p>}
                 {!session && <p className="text-xs opacity-80">匿名价格预览</p>}
               </div>
+            </div>}
+            {closest && offers.length > 1 && <p className="mt-2 text-sm">
+              最近 · {closest.name} · {formatDistance(closest.distance)} · <strong>{formatPrice(closest.price)}</strong>
+              {closest.member && " 会员价"}{closest.price === stats.min ? " · 也是最低价" : " · 比最低价多 " + formatPrice(closest.price - stats.min)}
+            </p>}
+            {benchmark && <div className="mt-3 rounded-xl border p-3 text-sm">
+              <p>近 7 天普通价 · {benchmark.count} 家最低 <strong>{formatPrice(benchmark.minimum)}</strong>
+                {benchmark.median != null && <> · 中位数 ¥{benchmark.median.toLocaleString("ja-JP")}</>}
+              </p>
+              <label className="mt-2 flex items-center gap-3">眼前含税价 ¥
+                <Input className="min-w-0 flex-1" inputMode="numeric" placeholder="输入价格看差额" value={observed}
+                  onChange={e => setObserved(e.target.value.normalize("NFKC").replaceAll(",", "").trim())} />
+              </label>
+              <p role="status" className="mt-1 font-semibold">{benchmark.delta == null ? (observed ? "请输入正整数日元" : "") :
+                benchmark.delta === 0 ? "与近期普通最低价持平" :
+                (benchmark.delta > 0 ? "比近期普通最低价贵 " : "比近期普通最低价低 ") + formatPrice(Math.abs(benchmark.delta))}</p>
             </div>}
             {offers.length > 1 && recommendedOffer && (!session || !recordOpen) && <div className="product-mobile-actions mt-3 lg:hidden">
               <div className="flex gap-2"><Button asChild className="min-w-0 flex-1"><a href={getMapUrl(recommendedOffer)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "mobile_recommendation", product_id: productId, store_id: recommendedOffer.id }).catch(() => {})}><MapPin />{recommendedOffer.member ? "会员价门店" : closestOfferId ? "最近门店" : "最低价门店"}</a></Button>
