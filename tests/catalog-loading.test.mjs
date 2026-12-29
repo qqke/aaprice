@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 
 const source = readFileSync(new URL("../src/lib/aprice-api.mjs", import.meta.url), "utf8")
-const start = source.indexOf("export async function searchProducts(")
+const start = source.indexOf("const cardFields =")
 const handler = source.slice(start, source.indexOf("\nexport async function fetchProductByBarcode", start)).replace("export ", "")
 
 test("initial catalog and pagination read products without ranking or location", async () => {
@@ -43,4 +43,5 @@ test("discovery prioritizes ranked products, keeps full search, and falls back o
   unavailable = true
   assert.deepEqual(await search("", 30, { curated: true }), [{ id: "catalog" }])
   assert.equal(calls.at(-1).path, "products")
+  assert.equal(calls.at(-1).query.select, "id,barcode,name,brand,pack,category,image_url")
 })

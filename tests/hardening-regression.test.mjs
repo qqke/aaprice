@@ -32,7 +32,7 @@ test("fetchShelfProducts isolates malformed barcodes and never sends HTML syntax
   t.mock.method(globalThis, "fetch", async (url) => {
     const href = String(url)
     seenUrls.push(href)
-    if (href.includes("products?select=id")) {
+    if (new URL(href).searchParams.get("select") === "id,name,barcode") {
       return Response.json([{ id: "p-ok", name: "Valid Item", barcode: "4901234567894" }])
     }
     getAttempts++
