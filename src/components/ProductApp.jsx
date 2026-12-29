@@ -176,7 +176,7 @@ export default function ProductApp() {
   const closestOfferId = getClosestOffer({ offers }, location)?.id || null
   const recommendedOffer = offers.find(({ id }) => String(id) === String(closestOfferId)) || stats?.bestOffer
 
-  const freshness = getPriceFreshness(stats?.bestOffer?.sampledAt)
+  const freshness = getPriceFreshness(stats?.bestOffer?.sampledAt || pricePreview?.latestCollectedAt)
   const unitPrice = stats?.bestOffer && product.pack !== "规格未登记" ? formatUnitPrice(pricedProduct) : null
   const canSortNearby = offers.length > 1 && offers.some(offer => Number.isFinite(offer.lat) && Number.isFinite(offer.lng))
   const productFavorite = favorites.some((item) => item.entity_type === "product" && String(item.entity_id) === String(productId))
@@ -312,7 +312,7 @@ export default function ProductApp() {
               <div>
                 <p className="text-sm font-medium">{offers.length > 1 ? "门店最低价" : offers.length ? "门店报价" : "近期最低价"}{stats.bestOffer?.member && " · 会员价"}</p>
                 <p className="my-1 text-4xl font-bold tracking-tight">{formatPrice(stats.min ?? pricePreview?.minPrice)}</p>
-                <p className="text-xs">{stats.bestOffer ? <>{stats.bestOffer.name} · <span className={freshness.stale ? "font-semibold underline" : ""}>{freshness.label}</span></> : formatDate(pricePreview.latestCollectedAt)}</p>
+                <p className="text-xs">{stats.bestOffer && <>{stats.bestOffer.name} · </>}{freshness.label}{(freshness.stale || freshness.ageDays > 7) && " · 价格可能已变动"}</p>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm sm:grid">
                 {stats.saving > 0 && <p>门店差价 <strong>{formatPrice(stats.saving)}</strong></p>}
@@ -320,20 +320,20 @@ export default function ProductApp() {
                 {!session && <p className="text-xs opacity-80">匿名价格预览</p>}
               </div>
             </div>}
-            {recommendedOffer && (!session || !recordOpen) && <div className="product-mobile-actions mt-3 lg:hidden">
-              <div className="flex gap-2"><Button asChild className="min-w-0 flex-1"><a href={getMapUrl(recommendedOffer)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "mobile_recommendation", product_id: productId, store_id: recommendedOffer.id }).catch(() => {})}><MapPin />{recommendedOffer.member ? "会员价门店" : offers.length === 1 ? "门店地图" : closestOfferId ? "最近门店" : "最低价门店"} · {formatPrice(recommendedOffer.price)}</a></Button>
+            {offers.length > 1 && recommendedOffer && (!session || !recordOpen) && <div className="product-mobile-actions mt-3 lg:hidden">
+              <div className="flex gap-2"><Button asChild className="min-w-0 flex-1"><a href={getMapUrl(recommendedOffer)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "mobile_recommendation", product_id: productId, store_id: recommendedOffer.id }).catch(() => {})}><MapPin />{recommendedOffer.member ? "会员价门店" : closestOfferId ? "最近门店" : "最低价门店"}</a></Button>
                 {session ? <Button variant="outline" size="icon-lg" aria-label="收藏商品" aria-pressed={productFavorite} onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} /></Button> : <Button asChild variant="outline"><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>登录收藏</a></Button>}</div>
             </div>}
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+            {offers.length !== 1 && <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-lg font-semibold">门店报价{offers.length > 0 && <span className="ml-2 text-sm font-normal text-muted-foreground">{offers.length} 家</span>}</h2>
               {canSortNearby && <Button variant="outline" size="sm" onClick={locate} disabled={locating}><LocateFixed />{locating ? "正在定位…" : location ? "更新位置" : "按附近排序"}</Button>}
-            </div>
+            </div>}
             {canSortNearby && <p className="mt-1 text-xs text-muted-foreground" role="status">{locationStatus || (location ? "按距离排序，位置保留 30 分钟" : "按价格从低到高排列")}</p>}
                 {offers.length ? <><div className="mt-3 divide-y border-y">{offers.toSorted((a, b) => (location ? (a.distance ?? Infinity) - (b.distance ?? Infinity) : a.price - b.price)).map((offer) => {
                   const isFavorite = favorites.some((item) => item.entity_type === "store" && String(item.entity_id) === String(offer.id))
                   const mapUrl = getMapUrl(offer)
                   const premium = offer.price - stats.min
-                  return <div key={offer.id} className="store-row"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><h3 className="font-medium">{offer.name}</h3>{offers.length > 1 && offer.price === stats.min && <Badge>最低</Badge>}{offers.length > 1 && String(offer.id) === String(closestOfferId) && <Badge variant="outline">最近</Badge>}</div><p className="mt-1 text-xs text-muted-foreground">{offer.address || offer.chain}{offer.distance !== null && ` · ${formatDistance(offer.distance)}`} · {formatDate(offer.sampledAt)}</p></div><div className="store-amount text-right"><p className="font-mono text-xl font-semibold">{formatPrice(offer.price)}</p><p className="text-xs text-muted-foreground">{offer.member ? "会员价" : "店头价"}{premium > 0 && ` · 比最低多 ${formatPrice(premium)}`}</p></div>{session && <Button variant="ghost" size="icon" onClick={() => favoriteStore(offer.id)} aria-label={isFavorite ? `取消收藏 ${offer.name}` : `收藏 ${offer.name}`}><Heart className={isFavorite ? "fill-current text-primary" : ""} /></Button>}{mapUrl && <Button asChild variant="outline" size="sm"><a href={mapUrl} target="_blank" rel="noreferrer" aria-label={`在地图查看 ${offer.name}`} onClick={() => void recordTelemetryEvent("map_opened", { product_id: productId, store_id: offer.id }).catch(() => {})}><MapPin />地图</a></Button>}</div>
+                  return <div key={offer.id} className="store-row"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2">{offers.length > 1 && <h3 className="font-medium">{offer.name}</h3>}{offers.length > 1 && offer.price === stats.min && <Badge>最低</Badge>}{offers.length > 1 && String(offer.id) === String(closestOfferId) && <Badge variant="outline">最近</Badge>}</div><p className="mt-1 text-xs text-muted-foreground">{offer.address || offer.chain}{offer.distance !== null && ` · ${formatDistance(offer.distance)}`}{offers.length > 1 && ` · ${formatDate(offer.sampledAt)}`}</p></div>{offers.length > 1 && <div className="store-amount text-right"><p className="font-mono text-xl font-semibold">{formatPrice(offer.price)}</p><p className="text-xs text-muted-foreground">{offer.member ? "会员价" : "店头价"}{premium > 0 && ` · 比最低多 ${formatPrice(premium)}`}</p></div>}{session && <Button variant="ghost" size="icon" onClick={() => favoriteStore(offer.id)} aria-label={isFavorite ? `取消收藏 ${offer.name}` : `收藏 ${offer.name}`}><Heart className={isFavorite ? "fill-current text-primary" : ""} /></Button>}{mapUrl && <Button asChild variant="outline" size="sm"><a href={mapUrl} target="_blank" rel="noreferrer" aria-label={`在地图查看 ${offer.name}`} onClick={() => void recordTelemetryEvent("map_opened", { product_id: productId, store_id: offer.id }).catch(() => {})}><MapPin />地图</a></Button>}</div>
                 })}</div><p className="mt-3 text-xs leading-relaxed text-muted-foreground">实体店价格请以店头结算为准。</p></> : priceLoading ? <p role="status" className="flex items-center gap-2 py-6"><LoaderCircle className="animate-spin" />正在查询报价…</p> :
               <div className="mt-3 rounded-2xl border border-dashed p-4">
                 <p className="mb-3 text-sm text-muted-foreground">{pricesLoaded ? "暂无近期报价。看到店内价格时，可以先记下来。" : "门店报价暂时无法加载。"}</p>
@@ -346,8 +346,8 @@ export default function ProductApp() {
           </section>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={compareProduct}><Scale />加入比价</Button>
-            {session ? <Button variant="outline" className={recommendedOffer && (!session || !recordOpen) ? "hidden lg:inline-flex" : ""} onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} />{productFavorite ? "已收藏" : "收藏"}</Button>
-              : <Button asChild variant="outline" className={recommendedOffer && (!session || !recordOpen) ? "hidden lg:inline-flex" : ""}><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>登录收藏</a></Button>}
+            {session ? <Button variant="outline" className={offers.length > 1 && recommendedOffer && (!session || !recordOpen) ? "hidden lg:inline-flex" : ""} onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} />{productFavorite ? "已收藏" : "收藏"}</Button>
+              : <Button asChild variant="outline" className={offers.length > 1 && recommendedOffer && (!session || !recordOpen) ? "hidden lg:inline-flex" : ""}><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>登录收藏</a></Button>}
           </div>
               {commercialSection}
 

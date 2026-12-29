@@ -195,3 +195,19 @@ test("store comparisons ignore legacy crawler and online prices", () => {
   ].map(row => ({ ...row, price_yen: 100 }))
   assert.deepEqual(offersFromPriceRows(rows).map(offer => offer.id).sort(), ["branch", "physical"])
 })
+
+test("discovery prioritizes recent comparable prices without changing explicit price order", () => {
+  const product = (id, days, storeCount, minPrice) => ({
+    id, offers: [], pricePreview: { minPrice, storeCount, latestCollectedAt: new Date(Date.now() - days * 86400000).toISOString() }
+  })
+  const items = [product("old", 35, 4, 120), product("one", 1, 1, 130), product("many", 5, 2, 150)]
+  assert.deepEqual(filterProducts(items, { sort: "discovery" }).map(p => p.id), ["many", "one", "old"])
+  assert.deepEqual(filterProducts(items, { sort: "price" }).map(p => p.id), ["old", "one", "many"])
+})
+
+test("store addresses do not repeat a prefecture already present in the city", async () => {
+  const { offersFromPriceRows } = await import("../src/lib/aprice-api.mjs")
+  const [quote] = offersFromPriceRows([{ store_id: "s", price_yen: 450,
+    stores: { pref: "神奈川県", city: "神奈川県横浜市", address: "大口通127" } }])
+  assert.equal(quote.address, "神奈川県横浜市 大口通127")
+})

@@ -702,7 +702,10 @@ export function offersFromPriceRows(rows = []) {
         id: storeId,
         name: String(store.name || "门店未登记"),
         chain: String(store.chain_name || ""),
-        address: [store.pref, store.city, store.address].filter(Boolean).join(" "),
+        address: [store.pref, store.city, store.address].reduceRight((tail, part) => {
+          const prefix = String(part || "").trim()
+          return !prefix || tail.startsWith(prefix) ? tail : (prefix + " " + tail).trim()
+        }, ""),
         lat: Number.isFinite(store.lat) && Math.abs(store.lat) <= 90 ? store.lat : null,
         lng: Number.isFinite(store.lng) && Math.abs(store.lng) <= 180 ? store.lng : null,
         price,

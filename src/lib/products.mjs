@@ -325,10 +325,22 @@ export const getUnitPrice = (product) => {
 }
 
 // Schwartzian transform: compute sort keys once O(N) instead of O(N log N) inside comparator.
+// Keep relevance for searches and explicit sorts. Discovery only ranks loaded items.
+function discoveryKey(product, now) {
+  const preview = product.pricePreview
+  const stats = getPriceStats(product)
+  const count = preview?.storeCount || stats.storeCount
+  if (!count) return 5
+  const { ageDays, stale } = getPriceFreshness(preview?.latestCollectedAt || stats.bestOffer?.sampledAt, now)
+  if (stale) return 4
+  return (ageDays <= 7 ? 0 : 2) + (count > 1 ? 0 : 1)
+}
+
 export function filterProducts(items, { query = "", segment = "全部", brand = "", maxPrice = MAX_PRICE, sort = "score", location = null } = {}) {
   const needle = query.trim().normalize("NFKC").toLocaleLowerCase("ja-JP")
   const janNeedle = cleanJanCode(query)
   const decorated = []
+  const now = Date.now()
 
   for (const product of items) {
     if (segment !== "全部" && product.category !== segment && getCatalogCategory(product) !== segment) continue
@@ -348,6 +360,7 @@ export function filterProducts(items, { query = "", segment = "全部", brand = 
     else if (sort === "unit") key = getUnitPrice(product) ?? Infinity
     else if (sort === "saving") key = -(getPriceStats(product).saving ?? -1)
     else if (sort === "distance" && location) key = getClosestOffer(product, location)?.distance ?? Infinity
+    else if (sort === "discovery") key = discoveryKey(product, now)
     else key = -product.score
 
     decorated.push({ product, key })

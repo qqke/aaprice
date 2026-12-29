@@ -6,7 +6,6 @@ import {
   Check,
   Plus,
   ChevronDown,
-  ChevronRight,
   Eye,
   EyeOff,
   LoaderCircle,
@@ -14,14 +13,12 @@ import {
   MapPin,
   Pill,
   RotateCcw,
-  ScanLine,
   Search,
   Share2,
   SlidersHorizontal,
   X,
 } from "lucide-react"
 import { memo, useCallback, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
-import { GlassButton } from "@/components/liquid-glass/glass-button"
 import { SiteHeader } from "@/components/AppShell.jsx"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -55,6 +52,7 @@ import {
   getCompareSelectionFromSearch,
   getMapUrl,
   getPriceStats,
+  getPriceFreshness,
   MAX_COMPARE,
   MAX_PRICE,
   MIN_PRICE,
@@ -170,7 +168,7 @@ const ProductCard = memo(function ProductCard({ product, featured, selected, sel
                 {selected ? <Check /> : <Plus />}{selected ? "已选" : "比价"}
               </Button>
             </div>
-            {hasPrices && <p className="text-xs leading-relaxed text-muted-foreground">{sourceCount} 家门店 · {formatDate(sampledAt)}</p>}
+          {hasPrices && <p className="text-xs leading-relaxed text-muted-foreground">{sourceCount} 家门店 · {getPriceFreshness(sampledAt).label}{stats.saving > 0 && <strong className="text-primary"> · 差 {formatPrice(stats.saving)}</strong>}</p>
             {closest && <p className="mt-1 text-xs text-muted-foreground">最近 {closest.name} · {formatDistance(closest.distance)}</p>}
             {/軽減税率/.test(product.category) && <p className="mt-1 text-xs text-muted-foreground">来源标注：轻减税率</p>}
           </div>
@@ -185,7 +183,20 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
   const [commercialStatus, setCommercialStatus] = useState("")
   const summary = getBasketSummary(selectedProducts)
   const memberMinimum = selectedProducts.some(product => getPriceStats(product).bestOffer?.member)
-  const pending = selectedProducts.filter(item => !item.offers.length && !priceChecked[item.id] && !priceLoading[item.id])
+  // Attempt each item once per opening. An error stays visible until explicit retry.
+  const attempted = useRef(new Set())
+  useEffect(() => {
+    if (!open) {
+      attempted.current.clear()
+      return
+    }
+    if (!supabaseConfigured) return
+    for (const { id, offers } of selectedProducts) {
+      if (offers.length || priceChecked[id] || priceLoading[id] || attempted.current.has(id)) continue
+      attempted.current.add(id)
+      void onLoadPrices(id)
+    }
+  }, [open, selectedProducts, priceChecked, priceLoading, onLoadPrices])
   const singleStore = missingCount ? null : getBestSingleStoreBasket(selectedProducts)
   const visibleRows = comparisonRows.filter(([, value]) => selectedProducts.some((product) => value(product)))
   const commercialByProduct = useMemo(() => new Map(commercialOffers.map((offer) => [String(offer.product_id), offer])), [commercialOffers])
@@ -220,7 +231,7 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
   const productActions = (product) => {
     const commercialOffer = commercialByProduct.get(String(product.id))
     return <><div className="mt-3 flex flex-wrap gap-2">
-      {!product.offers.length && supabaseConfigured && <Button variant="outline" size="sm" onClick={() => onLoadPrices(product.id)} disabled={priceLoading[product.id]}>{priceLoading[product.id] && <LoaderCircle className="animate-spin" />}{priceLoading[product.id] ? "查询中" : priceChecked[product.id] ? "重新查询" : "查询报价"}</Button>}
+      {!product.offers.length && supabaseConfigured && !priceLoading[product.id] && (priceErrors[product.id] || priceChecked[product.id]) && <Button variant="outline" size="sm" onClick={() => onLoadPrices(product.id)}>重新查询</Button>}
       {commercialOffer && <CommercialPurchaseButton offer={commercialOffer} source="compare" variant="ghost" size="sm" onClick={() => openCommercial(commercialOffer)}>合作购买</CommercialPurchaseButton>}
       <Button asChild variant="ghost" size="sm"><a href={appPath(`/product/?id=${encodeURIComponent(product.id)}`)}>商品详情</a></Button>
     </div>{!product.offers.length && <p className="mt-2 text-xs text-muted-foreground" role="status">{priceLoading[product.id] ? "正在查询报价…" : priceErrors[product.id] || (priceChecked[product.id] ? "暂无近期报价" : product.pricePreview ? "近期价格仅供参考，查价后计入合计。" : "暂无公开价格预览")}</p>}</>
@@ -231,8 +242,7 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
       <DialogContent className={`flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 ${selectedProducts.length <= 1 ? "sm:max-w-xl" : "sm:max-w-5xl"}`} onCloseAutoFocus={(event) => { event.preventDefault(); (document.getElementById("view-compare") || document.getElementById("product-search"))?.focus() }}>
         <DialogHeader className="shrink-0 border-b bg-muted/35 px-4 py-4 text-left"><div className="flex items-start justify-between gap-4 pr-8"><div><DialogTitle className="text-xl">比价清单</DialogTitle><DialogDescription className="mt-1">合计仅统计已查到报价的商品。</DialogDescription>{(shareStatus || commercialStatus) && <p className="mt-2 text-xs text-muted-foreground" role="status">{commercialStatus || shareStatus}</p>}</div><Button className="shrink-0" variant="outline" size="sm" onClick={shareList} disabled={!selectedProducts.length || missingCount > 0}><Share2 />分享</Button></div></DialogHeader>
         <div className="min-h-0 overflow-auto px-4 pb-6 sm:px-6">
-          {summary.pricedCount > 0 && <div className="flex flex-wrap gap-x-8 gap-y-3 pt-3"><div><p className="text-xs text-muted-foreground">逐件最低合计{memberMinimum && " · 含会员价"}</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(summary.minimumTotal)}</p></div><div><p className="text-xs text-muted-foreground">可见差价合计</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(summary.visibleSaving)}</p></div>{selectedProducts.length > 1 && singleStore && <div><p className="text-xs text-muted-foreground">一店购最低</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(singleStore.total)}</p><p className="mt-1 break-words text-xs text-muted-foreground">{singleStore.name}{singleStore.premium > 0 && ` · 多 ${formatPrice(singleStore.premium)}`}{singleStore.includesMemberPrice && " · 含会员价"}</p><Button asChild variant="link" size="sm" className="-ml-3 mt-1"><a href={getMapUrl(singleStore)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "compare_list", store_id: singleStore.id, item_count: selectedProducts.length }).catch(() => {})}><MapPin />地图查看</a></Button></div>}<p className="w-full text-xs text-muted-foreground">已查价 {summary.pricedCount}/{summary.totalCount + missingCount} 件{selectedProducts.length > 1 && !singleStore && (summary.pricedCount < summary.totalCount + missingCount ? " · 全部查价后计算一店购" : " · 暂无共同实体店")}</p></div>}
-          {supabaseConfigured && pending.length > 0 && <Button className="mt-3 w-full" onClick={() => pending.forEach(item => onLoadPrices(item.id))}>查询剩余 {pending.length} 件报价</Button>}
+          {summary.pricedCount > 0 && <div className="flex flex-wrap gap-x-8 gap-y-3 pt-3"><div><p className="text-xs text-muted-foreground">{summary.pricedCount < summary.totalCount + missingCount ? "已报价商品小计" : "逐件最低合计"}{memberMinimum && " · 含会员价"}</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(summary.minimumTotal)}</p></div><div><p className="text-xs text-muted-foreground">可见差价合计</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(summary.visibleSaving)}</p></div>{selectedProducts.length > 1 && singleStore && <div><p className="text-xs text-muted-foreground">一店购最低</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(singleStore.total)}</p><p className="mt-1 break-words text-xs text-muted-foreground">{singleStore.name}{singleStore.premium > 0 && ` · 多 ${formatPrice(singleStore.premium)}`}{singleStore.includesMemberPrice && " · 含会员价"}</p><Button asChild variant="link" size="sm" className="-ml-3 mt-1"><a href={getMapUrl(singleStore)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "compare_list", store_id: singleStore.id, item_count: selectedProducts.length }).catch(() => {})}><MapPin />地图查看</a></Button></div>}<p className="w-full text-xs text-muted-foreground">已查价 {summary.pricedCount}/{summary.totalCount + missingCount} 件{selectedProducts.length > 1 && !singleStore && (summary.pricedCount < summary.totalCount + missingCount ? " · 全部查价后计算一店购" : " · 暂无共同实体店")}</p></div>}
           {missingCount > 0 && <p role="status" className="mt-4 text-sm">有 {missingCount} 件商品尚未加载，暂未计入合计。可刷新重试。</p>}
           {!selectedProducts.length && !missingCount && <div className="py-8 text-center"><p className="text-sm text-muted-foreground">清单已清空，继续添加想比较的商品。</p><Button variant="outline" className="mt-4" onClick={() => onOpenChange(false)}>继续选商品</Button></div>}
           <div className={selectedProducts.length <= 1 ? "divide-y" : "divide-y md:hidden"}>{selectedProducts.map((product) => <article key={product.id} className="py-5">
@@ -533,7 +543,7 @@ export default function CompareApp({ initialScan = false }) {
   }, [hasCatalogPrices, catalogLoading, catalogError])
 
   const localQuery = supabaseConfigured ? "" : query
-  const filtered = useMemo(() => filterProducts(visibleCatalog, { query: localQuery, segment, brand, maxPrice: budget === MAX_PRICE ? Infinity : budget, sort, location }), [visibleCatalog, localQuery, segment, brand, budget, sort, location])
+  const filtered = useMemo(() => filterProducts(visibleCatalog, { query: localQuery, segment, brand, maxPrice: budget === MAX_PRICE ? Infinity : budget, sort: sort === "score" && !query.trim() ? "discovery" : sort, location }), [query, visibleCatalog, localQuery, segment, brand, budget, sort, location])
   const selectedProducts = useMemo(() => {
     const catalogById = new Map(catalog.map((product) => [product.id, product]))
     const savedById = new Map(savedProducts.map((product) => [product.id, product]))
@@ -688,32 +698,25 @@ export default function CompareApp({ initialScan = false }) {
   return (
     <div className="app-frame min-h-[100dvh] bg-background text-foreground">
       <SiteHeader session={session} isAdmin={isAdmin} section={scanOpen ? "scan" : "catalog"}
+        compareCount={selected.length} onCompare={() => setCompareOpen(true)}
         catalogHref={initialScan ? appPath("/") : "#product-search"}
         onSearch={searchAboveViewport && !initialScan ? focusSearch : undefined}
         onScan={openScanner} showLogin={supabaseConfigured} onLogin={() => setAuthOpen(true)} />
 
       <main id="main-content" tabIndex={-1}>
-        <section className="catalog-search mx-auto max-w-[1200px] px-4 py-4 sm:px-6 md:py-7 lg:px-8">
+        <section className="catalog-search mx-auto max-w-[1200px] px-4 py-3 sm:px-6 md:py-5 lg:px-8">
           <div className="catalog-search-panel">
-            <div className="catalog-title">
-              <h1>日本药妆比价</h1>
-              <svg aria-hidden="true" viewBox="0 0 100 32" fill="none">
-                <path stroke="currentColor" strokeWidth="3" d="M3 2v28M12 2v28M24 2v28M30 2v28M46 2v28M60 2v28M79 2v28M89 2v28M96 2v28"/>
-                <path stroke="currentColor" d="M7 2v28M18 2v28M34 2v28M40 2v28M50 2v28M55 2v28M67 2v28M70 2v28M84 2v28"/>
-                <path stroke="#ff937c" strokeWidth="3" d="M0 17h100"/>
-              </svg>
-            </div>
+            <h1 className="sr-only">日本药妆比价</h1>
             <div className="min-w-0">
 
               <div role="search" aria-label="商品目录" className="search-shell mt-4 flex items-center gap-1 rounded-2xl border bg-card p-1.5 shadow-sm sm:gap-2">
-                <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute z-10 left-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} id="product-search" type="search" maxLength={300} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="商品名或条码" enterKeyHint="search" onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur() }} aria-label="搜索商品" title="搜索商品名、品牌或 JAN 条码" className={`h-12 border-0 bg-transparent pl-10 text-base shadow-none focus-visible:ring-0 ${query ? "pr-14" : "pr-3"}`} />{query && <Button variant="ghost" size="icon" onClick={clearSearch} className="absolute right-0 top-1/2 size-11 -translate-y-1/2" aria-label="清除搜索"><X /></Button>}</div>
-                <GlassButton type="button" material="tinted" pull={false} className="min-h-12 shrink-0 rounded-xl bg-[#baf0dc] px-3 text-[#153941]" onClick={openScanner} aria-label="扫码查商品"><ScanLine /><span className="hidden min-[440px]:inline">扫码</span></GlassButton>
+                <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute z-10 left-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} id="product-search" type="search" maxLength={300} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索商品名、品牌或 JAN 条码" enterKeyHint="search" onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur() }} aria-label="搜索商品" title="搜索商品名、品牌或 JAN 条码" className={`h-12 border-0 bg-transparent pl-10 text-base shadow-none focus-visible:ring-0 ${query ? "pr-14" : "pr-3"}`} />{query && <Button variant="ghost" size="icon" onClick={clearSearch} className="absolute right-0 top-1/2 size-11 -translate-y-1/2" aria-label="清除搜索"><X /></Button>}</div>
               </div>
             </div>
           </div>
         </section>
 
-        <section id="catalog" className="mx-auto max-w-[1200px] px-4 pb-32 sm:px-6 lg:px-8">
+        <section id="catalog" className="mx-auto max-w-[1200px] px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6 lg:px-8">
           <div>
             <div className="mb-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -725,10 +728,10 @@ export default function CompareApp({ initialScan = false }) {
                     {activeFilters.length > 0 && <span className="glass-filter-count">{activeFilters.length}</span>}<ChevronDown />
                   </Button>
                 ) : (
-                <GlassPopover open={filtersOpen} onOpenChange={setFiltersOpen} tempo="quick">
-                  <GlassPopoverTrigger ref={filterToggle} type="button" className="min-h-12 px-4" aria-label={`筛选与排序${activeFilters.length ? `，已选 ${activeFilters.length} 项` : ""}`}><SlidersHorizontal className="size-4" />筛选与排序{activeFilters.length > 0 && <span className="glass-filter-count">{activeFilters.length}</span>}<ChevronDown className={`size-4 transition-transform ${filtersOpen ? "rotate-180" : ""}`} /></GlassPopoverTrigger>
+                <GlassPopover open={filtersOpen} onOpenChange={setFiltersOpen}>
+                  <GlassPopoverTrigger ref={filterToggle} type="button" className="inline-flex items-center gap-2 rounded-full border bg-card min-h-12 px-4" aria-label={`筛选与排序${activeFilters.length ? `，已选 ${activeFilters.length} 项` : ""}`}><SlidersHorizontal className="size-4" />筛选与排序{activeFilters.length > 0 && <span className="glass-filter-count">{activeFilters.length}</span>}<ChevronDown className={`size-4 transition-transform ${filtersOpen ? "rotate-180" : ""}`} /></GlassPopoverTrigger>
                   
-                    <GlassPopoverContent over="edge" side="bottom" align="end" className="z-50 w-[min(400px,calc(100vw-24px))] max-h-[min(72dvh,640px)] overflow-y-auto p-5">
+                    <GlassPopoverContent side="bottom" align="end" className="z-50 w-[min(400px,calc(100vw-24px))] max-h-[min(72dvh,640px)] overflow-y-auto p-5">
                       <div className="flex items-center justify-between gap-3"><GlassPopoverTitle>筛选与排序</GlassPopoverTitle>{activeFilters.length > 0 && <Button variant="ghost" size="sm" onClick={resetFilters}>重置</Button>}</div>
                       <div className="mt-5 space-y-5">
                         <div><p className="text-sm font-medium">商品分类</p><div className="mt-3 flex flex-wrap gap-2">{segments.map((item) => <Button key={item} variant={segment === item ? "default" : "outline"} size="sm" onClick={() => setSegment(item)} aria-pressed={segment === item} className="max-w-full truncate">{item}</Button>)}</div></div>
@@ -740,7 +743,7 @@ export default function CompareApp({ initialScan = false }) {
                         </div>}
                         <div><label htmlFor="sort" className="mb-2 block text-sm font-medium">结果排序</label><select id="sort" value={sort} onChange={(event) => setSort(event.target.value)} className="h-11 w-full rounded-lg border bg-background px-3 text-sm"><option value="score">默认顺序</option><option value="price" disabled={!hasCatalogPrices}>最低价优先</option>{hasUnitPrices && <option value="unit">单位价优先</option>}{hasPriceDifferences && <option value="saving">差价最大</option>}{hasStoreDistances && <option value="distance">离我最近</option>}</select></div>
                       </div>
-                      <GlassPopoverClose variant="solid" className="mt-6 w-full">查看 {filtered.length} 件商品</GlassPopoverClose>
+                      <GlassPopoverClose className="mt-3 min-h-12 w-full rounded-xl bg-primary font-semibold text-primary-foreground">查看 {filtered.length} 件商品</GlassPopoverClose>
                     </GlassPopoverContent>
                   
                 </GlassPopover>
@@ -762,12 +765,6 @@ export default function CompareApp({ initialScan = false }) {
         </section>
       </main>
 
-      {selected.length > 0 && (
-        <div className="catalog-actions fixed inset-x-3 bottom-[max(.75rem,env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-md items-center justify-between gap-2 rounded-xl border bg-popover p-2 shadow-lg">
-            <p role="status" className="pl-2 text-sm font-medium">已选 {selected.length}/{MAX_COMPARE} 件</p>
-            <GlassButton id="view-compare" material="tinted" pull={false} className="min-h-11 bg-primary px-4 text-primary-foreground" onClick={() => setCompareOpen(true)}>查看比价<ChevronRight className="max-[360px]:hidden" /></GlassButton>
-        </div>
-      )}
 
       <CompareDialog open={compareOpen} onOpenChange={setCompareOpen} selectedProducts={selectedProducts} commercialOffers={commercialOffers} onCommercial={openCommercialOffer} onRemove={toggleProduct} onLoadPrices={loadPrices} priceLoading={priceLoading} priceChecked={priceChecked} priceErrors={priceErrors} session={session} onClear={() => setSelected([])} missingCount={selected.length - selectedProducts.length} />
       {scannerLoaded && <Suspense fallback={<p role="status" className="fixed bottom-20 inset-x-4 text-center">正在打开扫码器…</p>}><ScannerDialog open={scanOpen} onOpenChange={setScanOpen} onFound={handleScannedProduct} session={session} isAdmin={isAdmin} /></Suspense>}

@@ -279,10 +279,8 @@
 }
 .app-topbar .app-tab { flex-direction: row; padding-inline: .5rem; }
 
-html:has(.app-frame) { scroll-padding-bottom: calc(var(--app-nav-height) + var(--action-space, 0px)); }
-html:has(.catalog-actions) { --action-space: 5rem; }
-body:has(.app-frame) > footer { padding-bottom: calc(var(--app-nav-height) + var(--action-space, 0px)); }
-.catalog-actions { bottom: calc(var(--app-nav-height) + .5rem); }
+html:has(.app-frame) { scroll-padding-bottom: var(--app-nav-height); }
+body:has(.app-frame) > footer { padding-bottom: var(--app-nav-height); }
 
 
 @media (max-width: 639px) {
@@ -322,7 +320,6 @@ body:has(.app-frame) > footer { padding-bottom: calc(var(--app-nav-height) + var
   }
   .app-nav .app-tab { flex-direction: row; justify-content: flex-start; gap: .75rem; padding-inline: 1rem; font-size: .9rem; }
   .app-nav .app-tab-scan { width: 100%; }
-  .catalog-actions { left: calc(var(--app-rail-width) + .75rem); bottom: .75rem; }
 
 }
 
@@ -439,27 +436,23 @@ body {
 .site-header a[aria-label="LOWPRICE 首页"] { gap: .65rem; letter-spacing: -.045em; }
 .site-header a[aria-label="LOWPRICE 首页"] span { font-size: 1.08rem; font-weight: 800; }
 
-.catalog-search-panel, .quote-summary {
-  display: grid;
+.quote-summary {
+  display: flex;
   gap: .9rem;
   border-radius: 1.35rem;
   padding: clamp(1rem, 2vw, 1.6rem);
   background: radial-gradient(ellipse at top right, #217268, transparent 72%), #12333d;
   color: #f3fffa;
-}
-.catalog-title, .quote-summary {
-  display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
 }
-.catalog-title h1 { font-weight: 700; font-size: clamp(1.3rem, 2.4vw, 2rem); letter-spacing: -.035em; }
-.catalog-title svg { width: clamp(4rem, 10vw, 6rem); color: #a6e5cf; }
+
 .catalog-search-panel .search-shell {
   margin: 0;
   border-radius: 1rem;
   color: var(--foreground);
-  border-color: transparent;
+  border-color: var(--border);
 }
 .store-row {
   display: grid;
@@ -517,13 +510,6 @@ body {
   box-shadow: 0 32px 90px #061c3152, inset 0 1px var(--app-shine);
   backdrop-filter: blur(30px) saturate(145%);
 }
-.catalog-actions {
-  border-color: color-mix(in oklab, var(--border) 66%, white);
-  border-radius: 1.25rem;
-  background: var(--app-glass);
-  box-shadow: 0 18px 44px #091d2940, inset 0 1px var(--app-shine);
-  backdrop-filter: blur(24px) saturate(135%);
-}
 .admin-tabs { box-shadow: 0 14px 34px color-mix(in oklab, var(--foreground) 7%, transparent); }
 .admin-tabs [role="tab"][aria-selected="true"] { box-shadow: 0 4px 14px color-mix(in oklab, var(--primary) 24%, transparent); }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
@@ -532,7 +518,7 @@ body {
 @media (max-width: 639px) {
   :root { --app-nav-height: calc(5rem + env(safe-area-inset-bottom)); }
   .quote-summary { gap: .5rem; }
-  .catalog-search-panel { gap: .65rem; padding: .85rem; }
+  .app-nav:has(#view-compare) .app-tab { flex-direction: column; gap: .1rem; font-size: .75rem; padding-inline: .1rem; }
 
   .product-mobile-actions [data-slot="button"] { padding-inline: .65rem; }
   .page-heading { padding: 1rem; gap: .25rem; }
@@ -553,7 +539,6 @@ body {
   .app-nav .app-tab-scan { background: #72d7bf; color: #092f35; }
   .app-nav .app-tab-scan:is(:hover, [aria-current]) { background: #baf0dc; }
 
-  .catalog-actions { bottom: calc(var(--app-nav-height) + .75rem); }
   [data-slot="dialog-content"]:not(.scanner-dialog) { border-radius: 1.75rem 1.75rem 0 0; }
 }
 @media (min-width: 64rem) {

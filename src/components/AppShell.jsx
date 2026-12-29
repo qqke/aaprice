@@ -1,6 +1,6 @@
 import { GlassAction } from "@/components/ui/button"
 import { useEffect, useState } from "react"
-import { ScanLine, Search, ShieldCheck, UserRound } from "lucide-react"
+import { ListChecks, ScanLine, Search, ShieldCheck, UserRound } from "lucide-react"
 
 import BrandLink from "@/components/BrandLink"
 import { GlassCard } from "@/components/liquid-glass/glass-card"
@@ -12,7 +12,7 @@ function NavAction({ icon: Icon, label, name = label, href, onClick, current, pr
   return href ? <GlassAction asChild><a {...props} href={href}>{content}</a></GlassAction> : <GlassAction {...props} type="button" onClick={onClick}>{content}</GlassAction>
 }
 
-export function SiteHeader({ session, isAdmin, catalogHref = appPath("/"), onSearch, onScan, onLogin, showLogin = true, section }) {
+export function SiteHeader({ session, isAdmin, catalogHref = appPath("/"), onSearch, onScan, onCompare, compareCount, onLogin, showLogin = true, section }) {
   const [route, setRoute] = useState("")
   useEffect(() => {
     setRoute(window.location.pathname.replace(/\/$/, "").split("/").pop())
@@ -29,6 +29,9 @@ export function SiteHeader({ session, isAdmin, catalogHref = appPath("/"), onSea
     <nav className="app-nav" aria-label="主导航">
       <NavAction href={onSearch ? undefined : catalogHref} onClick={onSearch} icon={Search} label="比价" name={onSearch ? "搜索商品" : "商品比价"} current={active === "catalog"} />
       <NavAction href={onScan ? undefined : appPath("/scan/")} onClick={onScan} icon={ScanLine} label="扫码" name="扫码检索" primary current={active === "scan"} />
+      {compareCount > 0 && <button id="view-compare" type="button" className="app-tab" aria-haspopup="dialog" aria-label={`查看比价清单，已选 ${compareCount} 件`} onClick={onCompare}>
+        <ListChecks aria-hidden="true" /><span>清单 <strong className="text-primary">{compareCount}</strong></span>
+      </button>}
       {session ? <NavAction href={appPath("/me/")} icon={UserRound} label="我的" name="我的账户" current={active === "account"} />
         : showLogin && <NavAction href={onLogin ? undefined : appPath("/login/")} onClick={onLogin} icon={UserRound} label="登录" current={active === "account"} />}
     </nav>

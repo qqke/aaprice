@@ -33,9 +33,10 @@ try {
 
   // A guest must be able to select a product without following its stretched detail link.
   await product.getByRole("button", { name: /^加入比价 / }).click()
-  await page.locator("#view-compare").click()
+  await page.locator("nav #view-compare").click()
   const list = page.getByRole("dialog", { name: "比价清单" })
   await list.getByRole("heading", { level: 3 }).first().waitFor()
+  await list.getByText(/已查价\s*1\/1/).waitFor({ timeout: 20_000 })
   await list.getByRole("button", { name: "关闭", exact: true }).click()
   await product.getByRole("button", { name: /^移出比价 / }).click()
   await page.locator("#view-compare").waitFor({ state: "detached" })

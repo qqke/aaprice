@@ -9,7 +9,6 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
   const newest = recent[0]?.id
   useEffect(() => { list.current.scrollTop = 0 }, [newest])
   const [wide, setWide] = useState(true)
-  const [pace, setPace] = useState(null)
   const [paused, setPaused] = useState(false)
   const pause = useRef(false)
   const [torch, setTorch] = useState(null)
@@ -38,12 +37,6 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
     const canvas = document.createElement("canvas")
     const photo = document.createElement("canvas")
     const photoCtx = photo.getContext("2d", { alpha: false })
-    const startedAt = performance.now()
-    let count = 0
-    function updatePace() {
-      if (count) setPace({ count, rate: Math.round(count * 60000 / Math.max(1000, performance.now() - startedAt)) })
-    }
-    const paceTimer = setInterval(updatePace, 5000)
     let stream, timer, frameRequest, duplicate = false, stopped = false
     const tracker = createShelfTracker()
     let retries = 0, retryAfter = 0
@@ -52,7 +45,6 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
       stopped = true
       clearTimeout(timer)
       if (frameRequest != null) video.cancelVideoFrameCallback(frameRequest)
-      clearInterval(paceTimer)
       stream?.getTracks().forEach((track) => track.stop())
       video.srcObject = null
       canvas.width = canvas.height = photo.width = photo.height = 0
@@ -144,7 +136,6 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
                 duplicate = Boolean(result.duplicate)
                 if (result.accepted) tracker.accept(code)
                 else interval = 110
-                if (result.added) { count++; updatePace() }
                 setMessage(result.message)
               } else if (!duplicate) {
                 const row = callbacks.current.recent.find(item => item.code === code)
@@ -214,8 +205,8 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
             <span className="font-mono">{i === 0 && <span className="sr-only">最新扫描 </span>}{row.code.slice(0,-4)}<strong>{row.code.slice(-4)}</strong></span>
             {row.price ? <strong className="text-teal-200">✓ {yen(row.price)}</strong>
               : row.priceMessage ? <span className="text-amber-300">{row.candidates?.length > 1 ? "多价待复核" : candidate ? yen(candidate) + " 待复核" : "待复核"}</span>
-              : !row.live || row.priceEdited ? <span className="text-amber-300">待填价</span>
-              : candidate ? <span className="text-amber-200">{yen(candidate)} 核对中</span>
+              : !row.live || row.priceEdited ? <span className="text-amber-300">待复核</span>
+              : candidate ? <span className="text-amber-200">{yen(candidate)} 识价中</span>
               : <span className="text-white/75">识价中…</span>}
             </button>
           </li>
@@ -225,7 +216,6 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
         {review ? <button type="button" className="capture-review" onClick={() => onStop("请确认待复核的含税价。", review)}>
           去核对 · 尾号 {review.code.slice(-4)} ›
         </button> : <span>含税价 · 点条码复核</span>}
-        <span className="tabular-nums">{pace ? pace.count + " 件 · " + pace.rate + " 件/分" : "等待扫码"}</span>
       </div>
     </section>
     <p role="status" aria-live="polite">{paused ? "采集已暂停" : message}</p>

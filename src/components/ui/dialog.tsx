@@ -1,4 +1,3 @@
-import { GlassLayer } from "@/components/liquid-glass/glass-layer"
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
@@ -59,7 +58,6 @@ function DialogContent({
         )}
         {...props}
       >
-        {!className?.includes("scanner-dialog") && <GlassLayer material="tinted" swell={false} />}
         {children}
         {showCloseButton && (
           <DialogPrimitive.Close data-slot="dialog-close" asChild>

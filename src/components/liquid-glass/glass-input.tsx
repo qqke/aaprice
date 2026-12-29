@@ -42,9 +42,9 @@
 
 import { FieldError } from '@ui-sdk/react/field'
 import { Input, InputGroup, createInputController } from '@ui-sdk/react/input'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from 'react'
 
-import { GlassLayer, type GlassMaterial, type GlassOptics } from './glass-layer'
+type GlassMaterial = 'clear' | 'tinted'
 
 export type GlassInputSize = 'sm' | 'md' | 'lg'
 
@@ -63,12 +63,7 @@ export type GlassInputProps = {
   shake?: boolean
   /** Glass look. Default `clear`: frosts and bends what is behind. `tinted` takes the field's own `bg-*` class. */
   material?: GlassMaterial
-  /** Clear glass: how much tint covers the backdrop (0–1, default 0.74, as Search's). */
-  tint?: number
-  /** Clear glass: how much the backdrop is frosted, in px like CSS `blur()` (default 3.5, as Search's). */
-  blur?: number
-  /** Fine-tuning of the glass (see GlassOptics). */
-  optics?: GlassOptics
+
   /** On the glass: its width (`w-80`, `w-full`; 18rem by default) and, for tinted glass, its `bg-*`. */
   className?: string
   /** On the native input inside. */
@@ -86,26 +81,7 @@ const sizes: Record<GlassInputSize, { h: number; pad: number; text: string; icon
 // field, and the engine's gap (DROPLET_GAP in glass-layer.tsx, 0.25). The text's room closes by it.
 const APART = 1.25
 
-// Search's field glass: Button's glass with a frosted face that takes a quarter of the kit's
-// light, a hairline of dark on its very edge, vivid colour through it and Card's shadow. The same
-// values as OPTICS in glass-search.tsx, so a field and a search field side by side are one material.
-const OPTICS: GlassOptics = {
-  outlineColor: '#000000',
-  outlineAlpha: 0.13,
-  outlineWidth: 0.85,
-  inner: 0.25,
-  reflection: 0.25,
-  caustic: 0.25,
-  rim: 0.75,
-  mirror: 0.25,
-  saturation: 2,
-  shadow: 1.74,
-  shadowSoftness: 4.17,
-  shadowOffset: 1.82,
-  shadowFlush: true,
-}
 
-// The look before the glass draws (first paint, and the permanent look without WebGL2).
 const fallback: Record<GlassMaterial, string> = {
   // Text follows the glass's own tone once it draws, so it reads on any backdrop.
   clear:
@@ -177,9 +153,7 @@ export function GlassInput({
   clearLabel = 'Clear',
   shake = true,
   material = 'clear',
-  tint = 0.74,
-  blur = 3.5,
-  optics,
+
   className = '',
   inputClassName = '',
   controller,
@@ -191,7 +165,7 @@ export function GlassInput({
   ...rest
 }: GlassInputProps) {
   const s = sizes[size]
-  const glass = useMemo<GlassOptics>(() => ({ ...OPTICS, ...optics, dark: { ...OPTICS.dark, ...optics?.dark } }), [optics])
+
   const [own] = useState(createInputController)
   const field = controller ?? own
   // Whether there is text: the value when it is yours, else what the field holds after each change
@@ -254,7 +228,7 @@ export function GlassInput({
       className={`group/glass relative inline-flex shrink-0 cursor-text items-center gap-2 rounded-full has-[input:disabled]:cursor-not-allowed has-[input:disabled]:opacity-40 ${s.text} ${s.icon} ${width} ${fallback[material]} ${className}`}
     >
       {/* The glass layer must be the host's first child. Still under the pointer, as a field is. */}
-      <GlassLayer material={material} tint={tint} blur={blur} swell={false} droplet={clearable ? (out ? 'apart' : 'merged') : 'none'} optics={glass} />
+
       {start && <span className="flex shrink-0 items-center whitespace-nowrap opacity-60 select-none">{start}</span>}
       <Input
         controller={field}
