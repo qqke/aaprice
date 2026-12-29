@@ -143,7 +143,7 @@ async function request(path, { method = "GET", query, body, token, prefer, signa
   throw lastError
 }
 
-const rpc = (name, body = {}, token = "", signal) => request(`rpc/${name}`, { signal, method: "POST", body, token, prefer: "return=representation" })
+const rpc = (name, body = {}, token = "", signal, select) => request(`rpc/${name}`, { signal, query: select ? { select } : undefined, method: "POST", body, token, prefer: "return=representation" })
 const insert = (table, body, token = "") => request(table, { method: "POST", body, token, prefer: "return=representation" })
 const TELEMETRY_SESSION_KEY = "aprice:telemetry-session"
 
@@ -168,16 +168,21 @@ const escapeIlike = (value) => String(value || "")
   .replace(/_/g, "\\_")
   .replace(/'/g, "''")
 
+// Keep the ranked RPC and its REST fallback on the same response shape.
+const cardFields = "id,barcode,name,brand,pack,category,image_url"
+const detailFields = cardFields + ",description,needs_details"
+const priceRowFields = "id,product_id,store_id,price_yen,note,created_at,products:product_id(name),stores:store_id(name)"
+
 export async function searchProducts(term = "", limit = 30, { offset = 0, curated = false, signal } = {}) {
   const boundedLimit = Math.max(1, Math.min(Math.trunc(Number(limit)) || 30, 500))
   const boundedOffset = Number.isSafeInteger(Number(offset)) ? Math.max(0, Number(offset)) : 0
   const value = String(term || "").trim()
   if (!value && curated) {
-    try { return await rpc("fetch_public_ranked_products", { payload: { limit: Math.min(boundedLimit, 100), offset: boundedOffset } }, "", signal) }
+    try { return await rpc("fetch_public_ranked_products", { payload: { limit: Math.min(boundedLimit, 100), offset: boundedOffset } }, "", signal, cardFields) }
     catch (error) { if (signal?.aborted) throw error }
   }
   const query = {
-    select: "*",
+    select: curated ? cardFields : detailFields + ",tone",
     order: "last_seen_at.desc.nullslast,updated_at.desc,id.asc",
     limit: boundedLimit,
     offset: boundedOffset,
@@ -202,7 +207,7 @@ export async function fetchProductByBarcode(value) {
   const forms = barcodeForms(barcode)
   const filter = forms.length === 1 ? `eq.${barcode}` : `in.(${forms.join(",")})`
   const rows = await request("products", {
-    query: { select: "*", barcode: filter },
+    query: { select: "id,name,barcode", barcode: filter },
   })
   return selectBarcodeMatch(barcode, rows)
 }
@@ -251,7 +256,7 @@ export async function registerScannedProduct(barcode) {
 
 export async function fetchProductById(id, { signal } = {}) {
   if (!id) return null
-  const rows = await request("products", { signal, query: { select: "*", id: `eq.${id}`, limit: 1 } })
+  const rows = await request("products", { signal, query: { select: detailFields, id: `eq.${id}`, limit: 1 } })
   return rows?.[0] || null
 }
 
@@ -261,7 +266,7 @@ async function fetchByIds(table, ids) {
   const rows = []
   for (let offset = 0; offset < values.length; offset += 100) {
     const batch = values.slice(offset, offset + 100)
-    const page = await request(table, { query: { select: "*", id: `in.(${quoteInList(batch)})`, limit: batch.length } })
+    const page = await request(table, { query: { select: table === "products" ? "id,name,brand,barcode" : "id,name,chain_name,address,city,pref,lat,lng", id: `in.(${quoteInList(batch)})`, limit: batch.length } })
     rows.push(...page)
   }
   return rows
@@ -422,7 +427,7 @@ async function userPage(table, select, userId, { limit, offset }, defaultLimit, 
 }
 
 export const fetchPersonalLogs = (userId, options = {}) =>
-  userPage("user_price_logs", "*,products:product_id(*),stores:store_id(*)", userId, options, 200)
+  userPage("user_price_logs", options.full ? "*,products:product_id(*),stores:store_id(*)" : priceRowFields + ",purchased_at", userId, options, 200)
 
 export async function savePersonalLog(entry) {
   const price = Number(entry?.price_yen)
@@ -438,7 +443,7 @@ export async function submitStorePrice(entry) {
   return rpc("submit_store_price", { payload: { ...entry, price_yen: price } }, session.access_token)
 }
 
-export const fetchFavorites = (userId, options = {}) => userPage("favorites", "*", userId, options, 200)
+export const fetchFavorites = (userId, options = {}) => userPage("favorites", options.full ? "*" : "id,entity_type,entity_id,created_at", userId, options, 200)
 
 export async function fetchFavoritePriceChanges(payload = {}) {
   const summary = firstRow(await userRpc("fetch_favorite_price_changes", { payload }))
@@ -472,9 +477,9 @@ export async function toggleFavorite(entityType, entityId) {
 }
 
 
-export async function fetchMyProductSubmissions(userId, limit, offset) {
+export async function fetchMyProductSubmissions(userId, limit, offset, { full = false } = {}) {
   try {
-    return await userPage("product_submissions", "*", userId, { limit, offset }, 30)
+    return await userPage("product_submissions", full ? "*" : "id,name,barcode,created_at,review_status", userId, { limit, offset }, 30)
   } catch (error) {
     if (isMissingRelationError(error)) return []
     throw error
@@ -553,14 +558,14 @@ export async function fetchPendingPriceSubmissions(limit = 50) {
   const session = await requireSession()
   return request("user_price_logs", {
     token: session.access_token,
-    query: { select: "*,products:product_id(*),stores:store_id(*)", share_to_public: "eq.true", review_status: "eq.pending", order: "created_at.desc", limit: boundedInt(limit, 50) },
+    query: { select: priceRowFields, share_to_public: "eq.true", review_status: "eq.pending", order: "created_at.desc", limit: boundedInt(limit, 50) },
   })
 }
 
 export async function fetchProductSubmissions(limit = 50) {
   const session = await requireSession()
   try {
-    return await request("product_submissions", { token: session.access_token, query: { select: "*", review_status: "eq.pending", order: "created_at.desc", limit: boundedInt(limit, 50) } })
+    return await request("product_submissions", { token: session.access_token, query: { select: "id,name,brand,barcode,pack,promoted_product_id", review_status: "eq.pending", order: "created_at.desc", limit: boundedInt(limit, 50) } })
   } catch (error) {
     if (isMissingRelationError(error)) return []
     throw error

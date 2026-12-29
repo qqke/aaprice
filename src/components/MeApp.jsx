@@ -245,9 +245,9 @@ export default function MeApp() {
         }
       }
       const [allLogs, allFavorites, allSubmissions] = await Promise.all([
-        allPages((offset) => fetchPersonalLogs(session.user.id, { limit: 100, offset })),
-        allPages((offset) => fetchFavorites(session.user.id, { limit: 100, offset })),
-        allPages((offset) => fetchMyProductSubmissions(session.user.id, 100, offset)),
+        allPages((offset) => fetchPersonalLogs(session.user.id, { limit: 100, offset, full: true })),
+        allPages((offset) => fetchFavorites(session.user.id, { limit: 100, offset, full: true })),
+        allPages((offset) => fetchMyProductSubmissions(session.user.id, 100, offset, { full: true })),
       ])
       const content = JSON.stringify({ exported_at: new Date().toISOString(), profile, price_logs: allLogs, favorites: allFavorites, favorite_price_changes: favoriteChanges, price_alerts: priceAlerts, product_submissions: allSubmissions, recent_views: recentViews }, null, 2)
       const url = URL.createObjectURL(new Blob([content], { type: "application/json" }))
