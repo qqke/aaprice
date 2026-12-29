@@ -220,3 +220,27 @@ test("store rankings exclude incomplete totals, duplicate rows and online offers
   ])
   assert.deepEqual(rows.map(s => [s.id, s.matched, s.total]), [["b", 2, 350], ["a", 2, 500], ["c", 1, null]])
 })
+
+import { bestSplit, shelfBenchmark } from "../src/lib/products.mjs"
+
+test("ordinary price comparison excludes members, online, missing, expired and future quotes", () => {
+  const now = Date.now()
+  const offer = (price, days = 0) => ({ id: String(price), price, sampledAt: new Date(now - days * 86400000).toISOString() })
+  const quotes = [offer(100, 7), offer(200), offer(160), offer(170), offer(1, 8), offer(2,-1),
+    { ...offer(3), member: true }, { ...offer(4), id: "a-online" }, { price: 5 }]
+  assert.deepEqual(shelfBenchmark(quotes, "150", now), { minimum: 100, count: 4, median: 165, delta: 50 })
+  assert.equal(shelfBenchmark(quotes, "0", now).delta, null)
+  assert.equal(shelfBenchmark([offer(10, 8)], "5", now), null)
+})
+
+test("split assigns each item once and beats the cheapest complete store", () => {
+  const basket = [{ offers: [{ id: "a", price: 120 }, { id: "b", price: 90, member: true }] },
+    { offers: [{ id: "a", price: 300 }, { id: "c", price: 200 }] },
+    { offers: [{ id: "a", price: 100 }, { id: "b", price: 80 }, { id: "c", price: 190 }] }]
+  const result = bestSplit(basket, 520)
+  assert.equal(result.total, 370)
+  assert.equal(result.groups.flatMap(g => g.lines).filter(l => l.quote.member).length, 1)
+  assert.deepEqual(new Set(result.groups.flatMap(g => g.lines.map(l => l.product))), new Set(basket))
+  assert.equal(bestSplit(basket, 370), null)
+  assert.equal(bestSplit([...basket, { offers: [{ id: "x-online", price: 1 }] }]), null)
+})

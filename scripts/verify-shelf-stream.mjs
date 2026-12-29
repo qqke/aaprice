@@ -67,6 +67,14 @@ export async function verifyShelfStream(page, intervalMs = 675) {
   await capture.getByRole("button", { name: "关闭补光灯" }).click()
   assert.equal(await page.evaluate(() => window.shelfOptics.torch), false)
   assert.ok(await capture.evaluate(el => el.scrollWidth <= innerWidth && el.scrollHeight <= innerHeight))
+  const video = capture.locator("video")
+  await video.evaluate(el => { window.initialTrack = el.srcObject.getVideoTracks()[0] })
+  await capture.locator(".capture-item").first().click()
+  const dialog = page.getByRole("dialog", { name: "核对扫描价格" })
+  await dialog.getByLabel("复核含税价").fill("3456")
+  await dialog.getByRole("button", { name: "确认并继续" }).click()
+  await dialog.waitFor({ state: "hidden" })
+  assert.ok(await video.evaluate(el => window.initialTrack.readyState === "live" && el.srcObject.getVideoTracks()[0] === window.initialTrack))
   const started = performance.now()
   await page.evaluate(async interval => {
     for (let n = 1; n <= 40; n++) {
@@ -86,17 +94,32 @@ export async function verifyShelfStream(page, intervalMs = 675) {
   await latest.filter({ hasText: "¥8,100" }).waitFor()
   await page.evaluate(() => window.shelfOptics.next(42))
   await latest.filter({ hasText: "¥7,992" }).waitFor()
+  await page.evaluate(async interval => {
+    for (let n = 44; n < 100; n++) {
+      window.shelfOptics.next(n)
+      await new Promise(resolve => setTimeout(resolve, interval))
+    }
+  }, intervalMs)
+  await latest.filter({ hasText: "¥14,148" }).waitFor()
   await capture.getByRole("button", { name: "结束并复核" }).click()
   await page.waitForFunction(() => !["processing","scanning"].includes(document.querySelector("[data-save-state]")?.dataset.saveState))
-  const result = await page.evaluate(() => {
-    window.shelfOptics.stop()
-    const codes = Array.from(document.querySelectorAll('input[aria-label$="行条码"]'))
-    const prices = Array.from(document.querySelectorAll('input[aria-label$="行价格"]'))
-    return { scanned: codes.length, correct: codes.filter((input,i) => window.shelfOptics.expected.get(input.value) === prices[i].value).length,
-      wrong: codes.flatMap((input,i) => window.shelfOptics.expected.get(input.value) === prices[i].value ? [] : [[input.value, prices[i].value]]) }
-  })
-  assert.equal(result.scanned, 44, "every label must be captured exactly once")
-  assert.deepEqual(result.wrong, [], "each captured barcode must have its own tax-inclusive price")
-  console.log("Shelf camera fixture:", result.correct, "/ 44 labels paired including rescan. 40-label burst:",
+  await page.evaluate(() => window.shelfOptics.stop())
+  const pagination = page.getByRole("navigation", { name: "录价列表分页" })
+  const prev = pagination.getByText("上一页"), next = pagination.getByText("下一页")
+  while (await prev.isEnabled()) await prev.click()
+  const pairs = []
+  do {
+    pairs.push(...await page.evaluate(() => {
+      const codes = Array.from(document.querySelectorAll('input[aria-label$="行条码"]'))
+      const prices = Array.from(document.querySelectorAll('input[aria-label$="行价格"]'))
+      return codes.map((input,i) => [input.value, prices[i].value, window.shelfOptics.expected.get(input.value)])
+    }))
+    if (!await next.isEnabled()) break
+    await next.click()
+  } while (pairs.length < 100)
+  assert.equal(pairs.length, 100)
+  assert.equal(new Set(pairs.map(([code]) => code)).size, 100)
+  assert.deepEqual(pairs.filter(([,actual,expected]) => actual !== expected), [])
+  console.log("Shelf camera fixture: 100 / 100 labels paired including rescan. 40-label burst:",
     (elapsed / 1000).toFixed(1), "seconds after warm-up")
 }

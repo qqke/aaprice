@@ -4,13 +4,21 @@ import { cameraErrorMessage, getBarcodeCrop } from "@/lib/barcode-scanner.mjs"
 import { captureBounds, createShelfTracker, locateInPhoto } from "@/lib/live-price.mjs"
 import { createShelfReader } from "@/lib/admin-shelf-scan.mjs"
 
-export default function ShelfStream({ recent, review, checking, onCapture, onSample, onStop }) {
+export default function ShelfStream({ renderReview, recent, review, checking, onCapture, onSample, onStop }) {
   const list = useRef(null)
   const newest = recent[0]?.id
   useEffect(() => { list.current.scrollTop = 0 }, [newest])
   const [wide, setWide] = useState(true)
   const [paused, setPaused] = useState(false)
   const pause = useRef(false)
+  const dialog = useRef(null)
+  const [editing, setEditing] = useState(null)
+  function openReview(row) {
+    if (row.attempted) return
+    pause.current = true
+    setEditing(row)
+    dialog.current.showModal()
+  }
   const [torch, setTorch] = useState(null)
   const [switching, setSwitching] = useState(false)
   const videoRef = useRef(null)
@@ -187,6 +195,13 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
   }, [])
 
   return <div className="capture-camera">
+    <dialog ref={dialog} aria-label="核对扫描价格" onClose={() => {
+      pause.current = paused
+      setEditing(null)
+    }} className="m-auto max-h-[85dvh] w-[94vw] max-w-md overflow-y-auto rounded-2xl bg-background p-3 text-foreground backdrop:bg-black/60">
+      <button type="button" className="mb-1 min-h-11 px-3" onClick={() => dialog.current.close()}>取消核对</button>
+      {editing && renderReview(editing, () => dialog.current.close())}
+    </dialog>
     <div className="capture-stage">
       <video ref={videoRef} autoPlay playsInline muted className="absolute inset-0 size-full object-cover" aria-label="连续扫描相机" />
       <div ref={guideRef} className="capture-guide" data-wide={wide} aria-hidden="true"><i /><i /><i /><i /></div>
@@ -200,8 +215,8 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
             : checking[row.id]
           const yen = amount => "¥" + Number(amount).toLocaleString("ja-JP")
           return <li key={row.id} data-id={row.id}>
-            <button type="button" className="capture-item" aria-label={"停止并核对条码 " + row.code}
-              onClick={() => onStop("已停止扫描，请核对选中的含税价。", row)}>
+            <button type="button" className="capture-item" disabled={row.attempted} aria-label={"核对条码 " + row.code}
+              onClick={() => openReview(row)}>
             <span className="font-mono">{i === 0 && <span className="sr-only">最新扫描 </span>}{row.code.slice(0,-4)}<strong>{row.code.slice(-4)}</strong></span>
             {row.price ? <strong className="text-teal-200">✓ {yen(row.price)}</strong>
               : row.priceMessage ? <span className="text-amber-300">{row.candidates?.length > 1 ? "多价待复核" : candidate ? yen(candidate) + " 待复核" : "待复核"}</span>
@@ -213,7 +228,7 @@ export default function ShelfStream({ recent, review, checking, onCapture, onSam
         })}
       </ol>
       <div className="capture-summary flex items-center justify-between gap-1 px-1 text-xs text-white/70">
-        {review ? <button type="button" className="capture-review" onClick={() => onStop("请确认待复核的含税价。", review)}>
+        {review ? <button type="button" className="capture-review" onClick={() => openReview(review)}>
           去核对 · 尾号 {review.code.slice(-4)} ›
         </button> : <span>含税价 · 点条码复核</span>}
       </div>

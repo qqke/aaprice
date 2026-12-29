@@ -1,6 +1,6 @@
 import { getCatalogCategory } from "./catalog-category.mjs"
 
-export const MAX_COMPARE = 6
+export const MAX_COMPARE = 12
 export const MAX_PRICE = 3200
 export const MIN_PRICE = 500
 export const PRICE_SNAPSHOT_MAX_AGE = 6 * 60 * 60 * 1000
@@ -386,3 +386,58 @@ export function formatUnitPrice(product) {
 }
 
 export const formatDistance = (value) => value < 1 ? `${Math.round(value * 1000)}m` : `${value.toFixed(1)}km`
+
+// Compare like-for-like ordinary shelf prices only.
+export function shelfBenchmark(offers, input, now = Date.now()) {
+  const prices = offers.filter(o => {
+    const age = now - Date.parse(o.sampledAt)
+    return !o.member && !isOnlineStore(o) && Number.isSafeInteger(o.price) && o.price > 0 &&
+      age >= 0 && age <= 7 * 86400000
+  }).map(o => o.price).sort((a,b) => a-b)
+  if (!prices.length) return null
+  const mid = Math.floor(prices.length / 2)
+  const median = prices.length >= 3 ? (prices[mid] + prices[Math.floor((prices.length-1)/2)]) / 2 : null
+  const delta = /^\d+$/.test(input) && Number.isSafeInteger(+input) && +input > 0 ? +input - prices[0] : null
+  return { count: prices.length, minimum: prices[0], median, delta }
+}
+
+// One store must cover the least widely quoted item. Only try pairs with such a store.
+export function bestSplit(items, ceiling = Infinity) {
+  if (items.length < 2) return null
+  const stores = new Map()
+  const byProduct = items.map(({ offers }) => {
+    const prices = new Map()
+    for (const offer of offers) {
+      if (!offer.id || isOnlineStore(offer) || !Number.isFinite(offer.price) || offer.price <= 0 || prices.has(offer.id)) continue
+      prices.set(offer.id, offer)
+      stores.set(offer.id, offer)
+    }
+    return prices
+  })
+  const rare = byProduct.reduce((a,b) => a.size <= b.size ? a : b)
+  let best = null
+  const seen = new Set()
+  for (const a of rare.keys()) {
+    seen.add(a)
+    for (const b of stores.keys()) {
+      if (seen.has(b)) continue
+      let total = 0
+      const groups = [{ store: stores.get(a), lines: [] }, { store: stores.get(b), lines: [] }]
+      for (const [i, prices] of byProduct.entries()) {
+        const left = prices.get(a), right = prices.get(b)
+        if (!left && !right) break
+        const pickRight = !left || (right && (right.price < left.price ||
+          (right.price === left.price && left.member && !right.member)))
+        const quote = pickRight ? right : left
+        total += quote.price
+        if (total >= ceiling) break
+        groups[pickRight ? 1 : 0].lines.push({ product: items[i], quote })
+        if (i === items.length - 1 && groups.every(group => group.lines.length)) {
+          best = { total, groups }
+          ceiling = total
+        }
+      }
+    }
+  }
+  return best
+}

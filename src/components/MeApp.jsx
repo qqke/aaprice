@@ -30,7 +30,7 @@ import {
   toggleFavorite,
   upsertPriceAlert,
 } from "@/lib/aprice-api.mjs"
-import { formatPrice } from "@/lib/products.mjs"
+import { formatPrice, MAX_COMPARE } from "@/lib/products.mjs"
 import { appPath } from "@/lib/paths.mjs"
 
 const formatDate = (value, withTime = false) => {
@@ -296,7 +296,7 @@ export default function MeApp() {
     favorites: ["收藏与降价提醒", "快速返回常看的商品与门店。"],
     submissions: ["商品提交", "查看扫码补录的审核进度。"],
   }
-  const dataCompareIds = (dataTab === "recent" ? recentViews.map(({ id }) => id) : dataTab === "favorites" ? favorites.filter(({ entity_type }) => entity_type === "product").map(({ entity_id }) => entity_id) : []).slice(0, 6)
+  const dataCompareIds = (dataTab === "recent" ? recentViews.map(({ id }) => id) : dataTab === "favorites" ? favorites.filter(({ entity_type }) => entity_type === "product").map(({ entity_id }) => entity_id) : []).slice(0, MAX_COMPARE)
   const dataCompareHref = dataCompareIds.length ? appPath(`/?compare=${dataCompareIds.map((id) => encodeURIComponent(id)).join(",")}&compare_source=account`) : ""
 
   const reviewLabels = { pending: "待审核", approved: "已通过", rejected: "未通过" }

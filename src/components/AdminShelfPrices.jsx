@@ -23,8 +23,8 @@ function newRow(store, code = "", price = "") {
     priceEdited: Boolean(price), attempted: false, error: "", lookupMessage: "", collectedAt: new Date().toISOString() }
 }
 
-function ReviewPrice({ row, count, confirm, skip }) {
-  const [value, setValue] = useState("")
+function ReviewPrice({ row, count, confirm, skip, live = false }) {
+  const [value, setValue] = useState(String(row.price || ""))
   const [member, setMember] = useState(Boolean(row.member))
   const [url, setUrl] = useState("")
   useEffect(() => {
@@ -34,7 +34,7 @@ function ReviewPrice({ row, count, confirm, skip }) {
     return () => URL.revokeObjectURL(src)
   }, [row.preview])
   return <div className="space-y-3 rounded-2xl border bg-muted/40 p-3">
-    <div className="flex items-center justify-between"><strong>待复核 {count} 件</strong>
+    <div className="flex items-center justify-between"><strong>{live ? "核对含税价" : `待复核 ${count} 件`}</strong>
       {count > 1 && <Button variant="ghost" onClick={skip}>下一件</Button>}</div>
     <p className="text-sm">{row.store.name} · {row.code} · {row.product?.name}</p>
     {url && <img src={url} alt="待复核价签" className="max-h-[38dvh] w-full rounded-xl object-contain" />}
@@ -687,15 +687,15 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         <span className="shrink-0 text-xs tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {queue.filter(r => r.live && !r.price && !r.priceEdited && !r.priceMessage).length} · 待复核 {reviews.length}</span>
       </header>
       {diskError && <p role="alert">{diskError}</p>}
-      <ShelfStream review={reviews[0]} recent={recent} checking={checking} onCapture={captureLive} onSample={sampleLive} onStop={(message, row) => {
+      <ShelfStream renderReview={(row, close) => <ReviewPrice key={row.id} row={row} live
+        confirm={(price, member) => {
+          if (!validShelfPrice(price) || row.attempted) return
+          editPrice(row.id, String(price), member)
+          close()
+        }} />} review={reviews[0]} recent={recent} checking={checking} onCapture={captureLive} onSample={sampleLive} onStop={message => {
         burst.current?.finish()
         setStreaming(false)
         setCameraStatus(message)
-        if (row) {
-          const reviewIndex = reviews.findIndex(item => item.id === row.id)
-          if (reviewIndex >= 0) setCursor(reviewIndex)
-          focusRow(rows.current.findIndex(item => item.id === row.id), "price")
-        }
       }} />
     </section>
   }
