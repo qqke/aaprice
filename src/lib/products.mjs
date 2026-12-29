@@ -225,41 +225,33 @@ export function getBasketSummary(items = []) {
   return { totalCount: items.length, pricedCount, minimumTotal, visibleSaving }
 }
 
-// O(K * M) store intersection using Map instead of O(S * K * M) nested .find() scans.
-export function getBestSingleStoreBasket(items = []) {
-  if (!items.length || items.some(({ offers }) => !offers.length)) return null
-  const minimumTotal = getBasketSummary(items).minimumTotal
-  const candidates = new Map()
-  for (const store of items[0].offers) {
-    if (isOnlineStore(store) || candidates.has(store.id)) continue
-    candidates.set(store.id, {
-      id: store.id, name: store.name, address: store.address, lat: store.lat, lng: store.lng,
-      total: store.price, includesMemberPrice: Boolean(store.member), matched: 1,
-    })
-  }
-  for (let i = 1; i < items.length && candidates.size; i++) {
-    const seenThisProduct = new Set()
-    for (const offerItem of items[i].offers) {
-      const entry = candidates.get(offerItem.id)
-      if (!entry || seenThisProduct.has(offerItem.id)) continue
-      seenThisProduct.add(offerItem.id)
-      entry.total += offerItem.price
-      if (offerItem.member) entry.includesMemberPrice = true
-      entry.matched++
-    }
-    for (const [id, entry] of candidates) {
-      if (entry.matched !== i + 1) candidates.delete(id)
+// Rank only stores that quote every selected product. Incomplete stores show coverage.
+export function getStoreBaskets(items = []) {
+  const stores = new Map()
+  for (const { offers } of items) {
+    const seen = new Set()
+    for (const offer of offers) {
+      const { id, name, address, lat, lng, price } = offer
+      if (!id || seen.has(id) || isOnlineStore(offer) || !Number.isFinite(price) || price <= 0) continue
+      seen.add(id)
+      const row = stores.get(id) || { id, name, address, lat, lng, matched: 0, total: 0, includesMemberPrice: false }
+      row.matched++
+      row.total += price
+      row.includesMemberPrice ||= Boolean(offer.member)
+      stores.set(id, row)
     }
   }
-  let best = null
-  for (const entry of candidates.values()) {
-    if (!best || entry.total < best.total) best = entry
+  const rows = [...stores.values()]
+  for (const row of rows) {
+    if (row.matched !== items.length) row.total = null
   }
-  if (!best) return null
-  return {
-    id: best.id, name: best.name, address: best.address, lat: best.lat, lng: best.lng,
-    total: best.total, premium: best.total - minimumTotal, includesMemberPrice: best.includesMemberPrice,
-  }
+  return rows.sort((a, b) => b.matched - a.matched || (a.total ?? 0) - (b.total ?? 0))
+}
+
+export function getBestSingleStoreBasket(items = [], rows = getStoreBaskets(items)) {
+  if (rows[0]?.total == null) return null
+  const { matched, ...best } = rows[0]
+  return { ...best, premium: best.total - getBasketSummary(items).minimumTotal }
 }
 
 export function getMapUrl(place = {}) {

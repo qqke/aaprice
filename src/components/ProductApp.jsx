@@ -310,9 +310,10 @@ export default function ProductApp() {
           <section id="store-prices">
             {(pricePreview || offers.length > 0) && <div className="quote-summary">
               <div>
-                <p className="text-sm font-medium">{offers.length > 1 ? "门店最低价" : offers.length ? "门店报价" : "近期最低价"}{stats.bestOffer?.member && " · 会员价"}</p>
+                <h2 className="text-sm font-medium">{offers.length > 1 ? "门店最低价" : offers.length ? "门店报价" : "近期最低价"}{stats.bestOffer?.member && " · 会员价"}</h2>
                 <p className="my-1 text-4xl font-bold tracking-tight">{formatPrice(stats.min ?? pricePreview?.minPrice)}</p>
-                <p className="text-xs">{stats.bestOffer && <>{stats.bestOffer.name} · </>}{freshness.label}{(freshness.stale || freshness.ageDays > 7) && " · 价格可能已变动"}</p>
+                {offers.length === 1 && <h3 className="font-medium">{stats.bestOffer.name}</h3>}
+                <p className="text-xs">{offers.length > 1 && <>{stats.bestOffer.name} · </>}{freshness.label}{(freshness.stale || freshness.ageDays > 7) && " · 价格可能已变动"}</p>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm sm:grid">
                 {stats.saving > 0 && <p>门店差价 <strong>{formatPrice(stats.saving)}</strong></p>}

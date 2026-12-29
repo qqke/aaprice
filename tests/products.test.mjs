@@ -25,7 +25,7 @@ test("catalog groups separate tax/brand labels and preserve every product and so
   assert.equal(filterProducts(items, { segment: "日常护理", brand: "A" }).length, 0)
   assert.deepEqual(items, before)
 })
-import { filterProducts, getBasketSummary, getBestSingleStoreBasket, getCatalogPrice, getClosestOffer, getCompareSelectionFromSearch, getImageSrcSet, getMapUrl, getPriceFreshness, isOnlineStore, products, sanitizeCompareSelection, sanitizePriceSnapshots } from "../src/lib/products.mjs"
+import { filterProducts, getStoreBaskets, getBasketSummary, getBestSingleStoreBasket, getCatalogPrice, getClosestOffer, getCompareSelectionFromSearch, getImageSrcSet, getMapUrl, getPriceFreshness, isOnlineStore, products, sanitizeCompareSelection, sanitizePriceSnapshots } from "../src/lib/products.mjs"
 import { friendlyApiError, isMissingRelationError, mapProductRow, offersFromPriceRows, parseJancodeProductDraft, parseRakutenProductDraft } from "../src/lib/aprice-api.mjs"
 
 test("anonymous price previews can be sorted and filtered without entering verified basket totals", () => {
@@ -210,4 +210,13 @@ test("store addresses do not repeat a prefecture already present in the city", a
   const [quote] = offersFromPriceRows([{ store_id: "s", price_yen: 450,
     stores: { pref: "神奈川県", city: "神奈川県横浜市", address: "大口通127" } }])
   assert.equal(quote.address, "神奈川県横浜市 大口通127")
+})
+
+test("store rankings exclude incomplete totals, duplicate rows and online offers", () => {
+  const offer = (id, price) => ({ id, price })
+  const rows = getStoreBaskets([
+    { offers: [offer("a", 300), offer("b", 200), offer("c", 10), offer("c", 20), offer("a-online", 1)] },
+    { offers: [offer("a", 200), offer("b", 150)] }
+  ])
+  assert.deepEqual(rows.map(s => [s.id, s.matched, s.total]), [["b", 2, 350], ["a", 2, 500], ["c", 1, null]])
 })
