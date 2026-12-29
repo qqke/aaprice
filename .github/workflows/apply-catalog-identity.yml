@@ -11,7 +11,6 @@ on:
       - supabase/migrations/20261206010000_reject_stale_daily_prices.sql
       - supabase/migrations/20261212000100_public_store_quotes.sql
       - supabase/migrations/20261212020000_unify_price_previews.sql
-      - supabase/migrations/20261229000100_retire_duplicate_event_time.sql
       - supabase/checks/admin_upsert_price.sql
       - .github/workflows/apply-catalog-identity.yml
   workflow_dispatch:
@@ -56,7 +55,6 @@ jobs:
           cp supabase/migrations/20261206010000_reject_stale_daily_prices.sql "$work/supabase/migrations/"
           cp supabase/migrations/20261212000100_public_store_quotes.sql "$work/supabase/migrations/"
           cp supabase/migrations/20261212020000_unify_price_previews.sql "$work/supabase/migrations/"
-          cp supabase/migrations/20261229000100_retire_duplicate_event_time.sql "$work/supabase/migrations/"
           # Build online on the live price history. The migration also covers fresh installations.
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           select 'drop index concurrently public.prices_recent_admin_idx'
@@ -64,23 +62,18 @@ jobs:
           \gexec
           create index concurrently if not exists prices_recent_admin_idx on public.prices (collected_at desc, id desc);
           SQL
-          # Metadata only. Verify event time semantics before removing redundant storage.
+          # Check whether the optional presentation attribute is still significant.
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
-          select column_name, data_type, is_nullable, column_default
-          from information_schema.columns where table_schema='public'
-            and table_name='telemetry_events' and column_name in ('created_at','occurred_at');
-          select proname, prosrc ~* '\mcreated_at\M' as mentions_created,
-            prosrc ~* '\moccurred_at\M' as mentions_occurred,
-            prosrc ~* 'insert\s+into\s+(public\.)?telemetry_events' as writes_events
-          from pg_proc where pronamespace='public'::regnamespace and prosrc ~* '\mtelemetry_events\M';
+          select column_name,table_name,data_type,is_nullable,column_default from information_schema.columns
+            where table_schema='public' and column_name='tone' and table_name in ('products','product_submissions');
+          select count(*) as submissions,count(*) filter(where to_jsonb(s)->>'tone' is distinct from 'sunset') as non_default
+            from public.product_submissions s;
+          select proname,md5(prosrc) as revision,
+            array_to_string(array(select left(trim(l),120) from regexp_split_to_table(prosrc,chr(10)) l where l ~* '\mtone\M'), ' / ') as tone_usage
+          from pg_proc where pronamespace='public'::regnamespace and prosrc ~* '\mtone\M';
           SQL
           supabase db push --workdir "$work" "${target[@]}" --skip-vault --yes
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/checks/admin_upsert_price.sql
-          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
-          select count(*) as events, count(occurred_at) as with_event_time from public.telemetry_events;
-          select count(*) as remaining_created_at from pg_attribute
-            where attrelid='public.telemetry_events'::regclass and attname='created_at' and not attisdropped;
-          SQL
           supabase db query --workdir "$work" "${target[@]}" "select 'public.products_catalog_gtin_uidx'::regclass as unique_index, public.catalog_gtin('96385074') = public.catalog_gtin('00000096385074') as matches"
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           with collisions as (
