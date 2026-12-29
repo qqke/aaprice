@@ -16,7 +16,7 @@ test("compact PostgREST reads keep search, review, detail and full export contra
   let url
   t.mock.method(globalThis, "fetch", async input => {
     url = new URL(input)
-    return Response.json([])
+    return Response.json(url.pathname.endsWith("/product_submissions") ? [{ id: "draft" }] : [])
   })
   const select = () => url.searchParams.get("select")
   const card = "id,barcode,name,brand,pack,category,image_url"
@@ -43,7 +43,7 @@ test("compact PostgREST reads keep search, review, detail and full export contra
   assert.equal(select(), "*,products:product_id(*),stores:store_id(*)")
   await api.fetchMyProductSubmissions("fixture")
   assert.equal(select(), "id,name,barcode,created_at,review_status")
-  await api.fetchMyProductSubmissions("fixture", 100, 0, { full: true })
+  assert.deepEqual(await api.fetchMyProductSubmissions("fixture", 100, 0, { full: true }), [{ id: "draft", tone: "sunset" }])
   assert.equal(select(), "*")
   await api.fetchFavorites("fixture", { full: true })
   assert.equal(select(), "*")

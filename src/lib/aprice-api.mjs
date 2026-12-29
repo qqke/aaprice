@@ -479,7 +479,9 @@ export async function toggleFavorite(entityType, entityId) {
 
 export async function fetchMyProductSubmissions(userId, limit, offset, { full = false } = {}) {
   try {
-    return await userPage("product_submissions", full ? "*" : "id,name,barcode,created_at,review_status", userId, { limit, offset }, 30)
+    const page = await userPage("product_submissions", full ? "*" : "id,name,barcode,created_at,review_status", userId, { limit, offset }, 30)
+    // Older account exports included the fixed display style.
+    return full ? page.map(row => ({ tone: "sunset", ...row })) : page
   } catch (error) {
     if (isMissingRelationError(error)) return []
     throw error
@@ -505,7 +507,6 @@ export async function submitProductSubmission(payload) {
       brand: normalized.brand || "",
       pack: normalized.pack || "",
       category: normalized.category || "",
-      tone: normalized.tone || "sunset",
       description: normalized.description || "",
       image_url: imageUrl,
     }, session.access_token)
@@ -519,7 +520,7 @@ export function parseJancodeProductDraft(markdown, value) {
   const tableValue = (label) => clean(markdown.match(new RegExp(`^\\|\\s*${label}\\s*\\|\\s*(.*?)\\s*\\|$`, "m"))?.[1] || "")
   const name = clean(markdown.match(/^##\s*(.+)$/m)?.[1] || tableValue("商品名"))
   if (!name) return null
-  return { id: barcode, barcode, name, brand: tableValue("会社名"), pack: "", category: tableValue("商品ジャンル").replace(/\s*>\s*/g, " > "), tone: "sunset", description: "", image_url: "" }
+  return { id: barcode, barcode, name, brand: tableValue("会社名"), pack: "", category: tableValue("商品ジャンル").replace(/\s*>\s*/g, " > "), description: "", image_url: "" }
 }
 
 export async function fetchJancodeProductDraft(value) {
@@ -543,7 +544,7 @@ export function parseRakutenProductDraft(markdown, value) {
   if (!barcode || !match) return null
   const name = clean(match[1])
   if (!name) return null
-  return { id: barcode, barcode, name, brand: "", pack: "", category: "", tone: "sunset", description: "", image_url: "", source_url: match[2] }
+  return { id: barcode, barcode, name, brand: "", pack: "", category: "", description: "", image_url: "", source_url: match[2] }
 }
 
 export async function fetchRakutenProductDraft(value) {

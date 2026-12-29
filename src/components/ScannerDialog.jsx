@@ -285,7 +285,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
       const external = await fetchJancodeProductDraft(barcode).catch(() => null)
         || await fetchRakutenProductDraft(barcode).catch(() => null)
       if (!openRef.current || epoch !== scanEpochRef.current) return
-      setDraft(external || { id: barcode, barcode, name: "", brand: "", pack: "", category: "", tone: "sunset", description: "", image_url: "" })
+      setDraft(external || { id: barcode, barcode, name: "", brand: "", pack: "", category: "", description: "", image_url: "" })
       setStatus(external ? "已预填商品资料，请核对后提交审核。" : "请填写商品名称，其他资料可选。")
     } finally { setLookingUp(false) }
   }
