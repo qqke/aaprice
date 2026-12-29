@@ -64,6 +64,16 @@ jobs:
           \gexec
           create index concurrently if not exists prices_recent_admin_idx on public.prices (collected_at desc, id desc);
           SQL
+          # Metadata only. Verify event time semantics before removing redundant storage.
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          select column_name, data_type, is_nullable, column_default
+          from information_schema.columns where table_schema='public'
+            and table_name='telemetry_events' and column_name in ('created_at','occurred_at');
+          select proname, prosrc ~* '\mcreated_at\M' as mentions_created,
+            prosrc ~* '\moccurred_at\M' as mentions_occurred,
+            prosrc ~* 'insert\s+into\s+(public\.)?telemetry_events' as writes_events
+          from pg_proc where pronamespace='public'::regnamespace and prosrc ~* '\mtelemetry_events\M';
+          SQL
           supabase db push --workdir "$work" "${target[@]}" --skip-vault --yes
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f supabase/checks/admin_upsert_price.sql
           psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
