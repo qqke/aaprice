@@ -89,6 +89,11 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     let cancelled = false
     openCaptureDraft(userId).then(db => {
       if (cancelled) return db.close()
+      if (db.rows.length && draft.rows.length) {
+        db.close()
+        setDiskError("检测到两份草稿。当前显示本标签页的备用记录，另一份仍保留在本机。请核对后保存，避免重复录入。")
+        return
+      }
       disk.current = db
       durable.current = true
       if (db.rows.length) {
@@ -176,7 +181,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     saveLocal()
     setQueue(rows.current)
     if (identityChanged) index.current = null
-    if (!draftTimer.current) draftTimer.current = setTimeout(persistDraft, 1000)
+    if (!durable.current && !draftTimer.current) draftTimer.current = setTimeout(persistDraft, 1000)
   }
   function appendScan(row) {
     if (!index.current) index.current = new Set(rows.current.map(quoteKey))
@@ -350,7 +355,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   }
 
   function captureLive(code, image, barcode, frameTime) {
-    if (burst.current && !burst.current.closed && burst.current.row.code === code) {
+    if (burst.current && !burst.current.closed && burst.current.row.code === code && tokyoDay(burst.current.row.collectedAt) === tokyoDay(Date.now())) {
       const feedback = sampleLive(code, image, barcode, frameTime)
       return { accepted: true, message: feedback?.message || "请保持平稳" }
     }
@@ -465,7 +470,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   function sampleLive(code, image, barcode, frameTime) {
     const capture = burst.current
     if (!capture || capture.closed) return { done: true, message: "已拍下，继续扫下一件" }
-    if (capture.row.code !== code || capture.row.store.id !== selectedStore?.id) return
+    if (tokyoDay(capture.row.collectedAt) !== tokyoDay(Date.now()) || capture.row.code !== code || capture.row.store.id !== selectedStore?.id) return
     if (capture.frames.some(frame => frame.time === frameTime)) return
     const copy = makeShelfPriceImage(image, barcode)
     capture.add({ time: frameTime, image: copy, barcode, score: sharpness(copy, barcode) })
@@ -674,7 +679,16 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   }
 
   const recording = streaming && visible
-  const reviews = useMemo(() => queue.filter(r => !r.price && !r.attempted && r.priceMessage), [queue])
+  const { reviews, filled, processing } = useMemo(() => {
+    const reviews = []
+    let filled = 0, processing = 0
+    for (const row of queue) {
+      if (row.price) filled++
+      else if (!row.attempted && row.priceMessage) reviews.push(row)
+      else if (row.live && !row.priceEdited && !row.priceMessage) processing++
+    }
+    return { reviews, filled, processing }
+  }, [queue])
   const review = reviews.length ? reviews[cursor % reviews.length] : null
   const canCapture = Boolean(selectedStore) && !busy && !recording
   function editPrice(id, value, member) {
@@ -691,7 +705,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     return <section data-capture="" aria-label="连续录价">
       <header className="flex min-w-0 items-center justify-between gap-2 px-1 py-1 text-sm">
         <span className="flex min-w-0 items-center gap-2"><Store className="size-4 shrink-0 text-teal-200" /><span className="truncate">{selectedStore?.name}</span></span>
-        <span className="shrink-0 text-xs tabular-nums">已填价 {queue.filter(r => r.price).length} · 处理中 {queue.filter(r => r.live && !r.price && !r.priceEdited && !r.priceMessage).length} · 待复核 {reviews.length}</span>
+        <span className="shrink-0 text-xs tabular-nums">已填价 {filled}{processing > 0 && ` · 处理中 ${processing}`} · 待复核 {reviews.length}</span>
       </header>
       {diskError && <p role="alert">{diskError}</p>}
       <ShelfStream renderReview={(row, close) => <ReviewPrice key={row.id} row={row} live
