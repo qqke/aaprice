@@ -47,7 +47,8 @@ test("empty, failed and capped searches give truthful feedback without stale res
 })
 test("selecting a commercial product preserves offer draft fields and deduplicates options", () => {
   const admin = readFileSync(new URL("../src/components/AdminApp.jsx", import.meta.url), "utf8")
-  const selection = admin.slice(admin.indexOf("  const selectCommercialProduct ="), admin.indexOf("  const findProducts ="))
+  const selection = admin.match(/^  const selectCommercialProduct = [\s\S]*?^  }/m)?.[0]
+  assert.ok(selection, "commercial selection handler missing")
   let products = [], form = { id: "offer", destination_url: "https://example.com/item", partner: "rakuten", campaign: "pilot", product_id: "old" }
   const select = new Function("setProducts", "setCommercialForm", `${selection}; return selectCommercialProduct`)((update) => { products = update(products) }, (update) => { form = update(form) })
   select({ id: "new", name: "商品" })
