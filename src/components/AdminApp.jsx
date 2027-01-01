@@ -377,13 +377,81 @@ export default function AdminApp() {
     }
   }
 
-  const findProducts = (event) => {
-    event.preventDefault()
-    void searchCatalog(productSearch, (query) => searchProducts(query, 500, { curated: false }), setProducts, productQuery)
-  }
-  const findStores = (event) => {
-    event.preventDefault()
-    void searchCatalog(storeSearch, (query) => searchStores(query, 500), setStores, storeQuery)
+  function renderCatalog() {
+    const product = tab === "products"
+    const label = product ? "商品" : "门店"
+    const form = product ? productForm : storeForm
+    const setForm = product ? setProductForm : setStoreForm
+    const blank = product ? blankProduct : blankStore
+    const rows = product ? products : stores
+    const expanded = expandedEditor === tab
+    const locked = product && Boolean(form.needs_details)
+    const input = (field, title, props) => <FormInput label={title} field={field} form={form} setForm={setForm} {...props} />
+    function edit(item) {
+      const next = { ...blank, ...item }
+      if (!product) {
+        next.lat = String(item.lat ?? "")
+        next.lng = String(item.lng ?? "")
+      }
+      setForm(next)
+      showEditor(tab)
+    }
+    function search(event) {
+      event.preventDefault()
+      event.currentTarget.querySelector("input")?.blur()
+      if (product) void searchCatalog(productSearch, (query) => searchProducts(query, 500, { curated: false }), setProducts, productQuery)
+      else void searchCatalog(storeSearch, (query) => searchStores(query, 500), setStores, storeQuery)
+    }
+    return <div key={tab} id={`admin-panel-${tab}`} role="tabpanel" aria-labelledby={`admin-tab-${tab}`} className="mt-4 grid gap-5 lg:grid-cols-[0.75fr_1.25fr]">
+      <Editor kind={tab} title={locked ? "完善商品资料" : (form.id ? "编辑" : "新增") + label}
+        expanded={expanded} toggle={() => expanded ? setExpandedEditor("") : showEditor(tab)} onSubmit={product ? saveProduct : saveStore}>
+        <div className="mt-6 space-y-4">
+          {input("id", label + " ID", { disabled: locked, placeholder: product ? "可与 JAN 相同" : undefined })}
+          {product && input("barcode", "JAN 码", { disabled: locked, inputMode: "numeric", required: true })}
+          {input("name", label + "名称", { required: true })}
+          {product ? <>
+            {input("brand", "品牌")}
+            <div className="grid grid-cols-2 gap-3">{input("pack", "规格")}{input("category", "分类")}</div>
+            {input("image_url", "图片 URL", { type: "url" })}
+            <Field label="商品说明"><textarea value={form.description} onChange={e => setForm({ ...form, description: e.target.value })}
+              className="min-h-24 w-full rounded-lg border bg-background px-3 py-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 sm:text-sm" /></Field>
+          </> : <>
+            {input("chain_name", "连锁名")}
+            <div className="grid grid-cols-2 gap-3">{input("pref", "都道府县")}{input("city", "城市")}</div>
+            {input("address", "地址")}
+            <div className="grid gap-3 sm:grid-cols-2">
+              {input("lat", "纬度", { type: "number", step: "any", required: true })}
+              {input("lng", "经度", { type: "number", step: "any", required: true })}
+            </div>
+            {input("hours", "营业时间")}
+          </>}
+          <div className="flex gap-2">
+            <Button type="submit" className="flex-1 sm:flex-none"><Save /> 保存</Button>
+            <Button type="button" variant="outline" onClick={() => setForm(blank)}>清空</Button>
+          </div>
+        </div>
+      </Editor>
+      <section className="min-w-0">
+        <h2 className="text-2xl font-semibold">{label}库</h2>
+        <form onSubmit={search} className="mt-4 flex gap-2">
+          <Input type="search" enterKeyHint="search" value={product ? productQuery : storeQuery}
+            onChange={e => (product ? setProductQuery : setStoreQuery)(e.target.value)}
+            placeholder={product ? "商品名、品牌、分类或 JAN 码" : "店名、连锁、城市或地址"} aria-label={"搜索后台" + label} />
+          <Button type="submit" variant="outline">搜索</Button>
+        </form>
+        <div className="mt-4 divide-y border-y">{rows.map(item =>
+          <div key={item.id} className="flex items-center gap-1 py-3 [content-visibility:auto] [contain-intrinsic-size:auto_5rem] sm:gap-4">
+            <div className="min-w-0 flex-1">
+              <p className="line-clamp-2 break-words font-medium">{item.name}</p>
+              <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{product
+                ? `JAN ${item.barcode} · ${item.brand || "品牌未登记"} · ${item.pack || "规格未登记"}`
+                : `${item.chain_name || "独立门店"} · ${[item.pref, item.city, item.address].filter(Boolean).join(" ")}`}</p>
+            </div>
+            <Button size="sm" variant="ghost" className="min-h-11" onClick={() => edit(item)} aria-label={`编辑 ${item.name}`}>编辑</Button>
+            <Button size="sm" variant="ghost" className="min-h-11 text-destructive" onClick={() => remove(product ? "product" : "store", item.id)} aria-label={`删除 ${item.name}`}>删除</Button>
+          </div>)}</div>
+      </section>
+    </div>
   }
   const openProduct = async (item) => {
     const query = item.barcode || item.name || item.id
@@ -420,7 +488,7 @@ export default function AdminApp() {
   const pendingReviews = priceReviews.length + productReviews.length
   const staleDays = 30
   const staleBefore = Date.now() - staleDays * 86400000
-  const operations = [
+  const operations = tab === "shelf" ? [] : [
     ["待审核", pendingReviews, "review"],
     ["商品资料缺项", products.filter((item) => !item.brand || !item.pack || !item.image_url).length, "products"],
     ["门店资料缺项", stores.filter((item) => !item.address || item.lat == null || item.lng == null || !Number.isFinite(Number(item.lat)) || !Number.isFinite(Number(item.lng))).length, "stores"],
@@ -473,9 +541,7 @@ export default function AdminApp() {
           <section><div className="flex items-end justify-between"><div><p className="text-sm text-muted-foreground">扫码补录</p><h2 className="mt-1 text-2xl font-semibold">待审核商品</h2></div><Badge>{productReviews.length}</Badge></div><div className="mt-5 divide-y border-y">{productReviews.length ? productReviews.map((item) => <div key={item.id} className="py-5"><div><p className="font-medium">{item.name}</p><p className="mt-1 text-xs text-muted-foreground">{item.brand || "品牌未登记"} · JAN {item.barcode} · {item.pack || "规格未登记"}</p></div><div className="mt-4 flex gap-2">{item.promoted_product_id ? <Button size="sm" onClick={() => openProduct(item)}>完善资料</Button> : <><Button size="sm" onClick={() => reviewProduct(item.id, "approve")}>通过</Button><Button size="sm" variant="outline" onClick={() => reviewProduct(item.id, "reject")}>拒绝</Button></>}</div></div>) : <p className="py-8 text-center text-sm text-muted-foreground">没有待审核商品。</p>}</div></section>
         </div>}
 
-        {tab === "products" && <div id="admin-panel-products" role="tabpanel" aria-labelledby="admin-tab-products" className="mt-4 grid gap-5 lg:grid-cols-[0.75fr_1.25fr]"><Editor kind="products" title={productForm.needs_details ? "完善商品资料" : productForm.id ? "编辑商品" : "新增商品"} expanded={expandedEditor === "products"} toggle={() => expandedEditor === "products" ? setExpandedEditor("") : showEditor("products")} onSubmit={saveProduct}><div className="mt-6 space-y-4"><Field label="商品 ID"><Input disabled={Boolean(productForm.needs_details)} value={productForm.id} onChange={(e) => setProductForm({ ...productForm, id: e.target.value })} placeholder="可与 JAN 相同" /></Field><Field label="JAN 码"><Input disabled={Boolean(productForm.needs_details)} value={productForm.barcode} onChange={(e) => setProductForm({ ...productForm, barcode: e.target.value })} inputMode="numeric" required /></Field><FormInput label="商品名称" field="name" form={productForm} setForm={setProductForm} required /><FormInput label="品牌" field="brand" form={productForm} setForm={setProductForm} /><div className="grid gap-4 sm:grid-cols-2"><FormInput label="规格" field="pack" form={productForm} setForm={setProductForm} /><FormInput label="分类" field="category" form={productForm} setForm={setProductForm} /></div><FormInput label="图片 URL" field="image_url" form={productForm} setForm={setProductForm} type="url" /><Field label="商品说明"><textarea value={productForm.description} onChange={(e) => setProductForm({ ...productForm, description: e.target.value })} className="min-h-24 w-full rounded-lg border bg-background px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50" /></Field><div className="flex gap-2"><Button type="submit"><Save /> 保存</Button><Button type="button" variant="outline" onClick={() => setProductForm(blankProduct)}>清空</Button></div></div></Editor><section><h2 className="text-2xl font-semibold">商品库</h2><form onSubmit={findProducts} className="mt-4 flex gap-2"><Input type="search" value={productQuery} onChange={(event) => setProductQuery(event.target.value)} placeholder="商品名、品牌、分类或 JAN 码" aria-label="搜索后台商品" /><Button type="submit" variant="outline">搜索</Button></form><div className="mt-5 divide-y border-y">{products.map((item) => <div key={item.id} className="flex items-center gap-2 py-4 sm:gap-4"><div className="min-w-0 flex-1"><p className="truncate font-medium">{item.name}</p><p className="mt-1 truncate text-xs text-muted-foreground">{item.brand || "品牌未登记"} · {item.pack || "规格未登记"} · JAN {item.barcode}</p></div><Button size="sm" variant="ghost" onClick={() => { setProductForm({ ...blankProduct, ...item }); showEditor("products") }} aria-label={`编辑 ${item.name}`}>编辑</Button><Button size="sm" variant="ghost" className="text-destructive" onClick={() => remove("product", item.id)} aria-label={`删除 ${item.name}`}>删除</Button></div>)}</div></section></div>}
-
-        {tab === "stores" && <div id="admin-panel-stores" role="tabpanel" aria-labelledby="admin-tab-stores" className="mt-4 grid gap-5 lg:grid-cols-[0.75fr_1.25fr]"><Editor kind="stores" title={storeForm.id ? "编辑门店" : "新增门店"} expanded={expandedEditor === "stores"} toggle={() => expandedEditor === "stores" ? setExpandedEditor("") : showEditor("stores")} onSubmit={saveStore}><div className="mt-6 space-y-4"><FormInput label="门店 ID" field="id" form={storeForm} setForm={setStoreForm} /><FormInput label="门店名称" field="name" form={storeForm} setForm={setStoreForm} required /><FormInput label="连锁名" field="chain_name" form={storeForm} setForm={setStoreForm} /><div className="grid gap-4 sm:grid-cols-2"><FormInput label="都道府县" field="pref" form={storeForm} setForm={setStoreForm} /><FormInput label="城市" field="city" form={storeForm} setForm={setStoreForm} /></div><FormInput label="地址" field="address" form={storeForm} setForm={setStoreForm} /><div className="grid gap-4 sm:grid-cols-2"><Field label="纬度"><Input type="number" step="any" value={storeForm.lat} onChange={(e) => setStoreForm({ ...storeForm, lat: e.target.value })} required /></Field><Field label="经度"><Input type="number" step="any" value={storeForm.lng} onChange={(e) => setStoreForm({ ...storeForm, lng: e.target.value })} required /></Field></div><FormInput label="营业时间" field="hours" form={storeForm} setForm={setStoreForm} /><div className="flex gap-2"><Button type="submit"><Save /> 保存</Button><Button type="button" variant="outline" onClick={() => setStoreForm(blankStore)}>清空</Button></div></div></Editor><section><h2 className="text-2xl font-semibold">门店库</h2><form onSubmit={findStores} className="mt-4 flex gap-2"><Input type="search" value={storeQuery} onChange={(event) => setStoreQuery(event.target.value)} placeholder="店名、连锁、城市或地址" aria-label="搜索后台门店" /><Button type="submit" variant="outline">搜索</Button></form><div className="mt-5 divide-y border-y">{stores.map((item) => <div key={item.id} className="flex items-center gap-2 py-4 sm:gap-4"><div className="min-w-0 flex-1"><p className="truncate font-medium">{item.name}</p><p className="mt-1 truncate text-xs text-muted-foreground">{item.chain_name || "独立门店"} · {[item.pref, item.city, item.address].filter(Boolean).join(" ")}</p></div><Button size="sm" variant="ghost" onClick={() => { setStoreForm({ ...blankStore, ...item, lat: String(item.lat ?? ""), lng: String(item.lng ?? "") }); showEditor("stores") }} aria-label={`编辑 ${item.name}`}>编辑</Button><Button size="sm" variant="ghost" className="text-destructive" onClick={() => remove("store", item.id)} aria-label={`删除 ${item.name}`}>删除</Button></div>)}</div></section></div>}
+        {(tab === "products" || tab === "stores") && renderCatalog()}
 
         {tab === "prices" && <div id="admin-panel-prices" role="tabpanel" aria-labelledby="admin-tab-prices" className="mt-4 grid gap-5 lg:grid-cols-[0.75fr_1.25fr]"><Editor kind="prices" title={priceForm.id ? "编辑门店价格" : "录入门店价格"} expanded={expandedEditor === "prices"} toggle={() => expandedEditor === "prices" ? setExpandedEditor("") : showEditor("prices")} onSubmit={savePrice}><div className="mt-6 space-y-4"><EntitySelect label="商品" placeholder="选择商品" value={priceForm.product_id} options={products} selectedName={priceForm.products?.name} onChange={(value) => setPriceForm((form) => ({ ...form, product_id: value }))} required /><EntitySelect label="门店" placeholder="选择门店" value={priceForm.store_id} options={stores} selectedName={priceForm.stores?.name} onChange={(value) => setPriceForm((form) => ({ ...form, store_id: value }))} required /><Field label="价格（日元）"><Input type="number" min="1" step="1" value={priceForm.price_yen} onChange={(e) => setPriceForm({ ...priceForm, price_yen: e.target.value })} required /></Field><FormInput label="备注" field="note" form={priceForm} setForm={setPriceForm} /><label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={priceForm.is_member_price} onChange={(e) => setPriceForm({ ...priceForm, is_member_price: e.target.checked })} /> 会员价</label><Button type="submit"><Save /> 保存价格</Button></div></Editor><section><h2 className="text-2xl font-semibold">最近价格</h2><div className="mt-5 divide-y border-y">{prices.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-2 py-4 sm:gap-4"><div className="min-w-48 flex-1"><p className="truncate font-medium">{item.products?.name || item.product_id}</p><p className="mt-1 truncate text-xs text-muted-foreground">{item.stores?.name || item.store_id} · {dateText(item.collected_at)}</p></div><span className="font-mono font-semibold">{formatPrice(item.price_yen)}</span><Button size="sm" variant="ghost" onClick={() => { setPriceForm({ ...blankPrice, ...item, price_yen: String(item.price_yen) }); showEditor("prices") }} aria-label="编辑价格">编辑</Button><Button size="sm" variant="ghost" className="text-destructive" onClick={() => remove("price", item.id)} aria-label="删除价格">删除</Button></div>)}</div></section></div>}
 

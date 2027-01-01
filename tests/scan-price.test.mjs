@@ -19,9 +19,16 @@ test("shelf price prefers explicit tax inclusive amount, never barcode fragments
 })
 
 const source = readFileSync(new URL("../src/components/ScannerDialog.jsx", import.meta.url), "utf8").replaceAll("\r\n", "\n")
-const handler = source.slice(source.indexOf("  const saveScan = async"), source.indexOf("\n  useEffect(() => {\n    const cleanup"))
+function scannerCode(start, end) {
+  const from = source.indexOf(start)
+  const to = source.indexOf(end, from)
+  assert.ok(from >= 0 && to > from, `Missing scanner section ${start}`)
+  return source.slice(from, to)
+}
+const reset = scannerCode("  function clearPending()", "  const saveScan = async")
+const lookupSource = reset + scannerCode("  const lookup = async", "\n  const submitMissing")
+const handler = reset + scannerCode("  const saveScan = async", "\n  useEffect(() => {\n    const cleanup")
 test("automatic mode saves only a certain price with a selected store; manual mode waits", async () => {
-  const lookupSource = source.slice(source.indexOf("  const lookup = async"), source.indexOf("\n  const submitMissing"))
   for (const [mode, automatic, hasStore, expected] of [["auto", true, true, 1], ["auto", false, true, 0], ["auto", true, false, 0], ["manual", true, true, 0]]) {
     let saves = 0
     let pending = null
@@ -78,7 +85,6 @@ test("ordinary barcode lookup opens the product without entering price confirmat
     onFound(product) { found = product }, friendlyApiError: (error) => { throw error }, requestAnimationFrame() {},
     async readPrice() { return { price: "", automatic: false } },
   }
-  const lookupSource = source.slice(source.indexOf("  const lookup = async"), source.indexOf("\n  const submitMissing"))
   await new Function(...Object.keys(context), `${lookupSource}\nreturn lookup`)(...Object.values(context))("4901234567894")
   assert.equal(found.id, "product")
   assert.equal(stopped, true)
@@ -105,7 +111,6 @@ test("catalog lookup starts before OCR finishes and keeps the camera for confirm
     stopCamera() { stops++ }, mapProductRow: (row) => row, enableOcr: true, session: {}, saveMode: "manual",
     scanStore: { id: "store" }, friendlyApiError: (error) => { throw error }, requestAnimationFrame() {}, open: true,
   }
-  const lookupSource = source.slice(source.indexOf("  const lookup = async"), source.indexOf("\n  const submitMissing"))
   const lookup = new Function(...Object.keys(context), `${lookupSource}\nreturn lookup`)(...Object.values(context))
   const running = lookup("4901234567894", { width: 100 }, {})
   await Promise.resolve()
@@ -162,7 +167,7 @@ test("camera loop pauses for confirmation, waits for barcode departure and uses 
     lookups++
     context.pendingProductRef.current = { id: barcode }
   }
-  const startSource = source.slice(source.indexOf("  const startCamera = async"), source.indexOf("\n  useEffect(() => {\n    if (!open) return undefined"))
+  const startSource = reset + scannerCode("  const startCamera = async", "\n  useEffect(() => {\n    if (!open) return undefined")
   const start = new Function(...Object.keys(context), `${startSource}\nreturn startCamera`)(...Object.values(context))
   await start()
   assert.equal(warmed, 1)
@@ -196,7 +201,7 @@ test("OCR reads the captured frame with a bounded crop and leaves result updates
     setStatus() {}, parseShelfPrice,
     async prepareOcr() { preparations++; return { async recognize(image) { assert.equal(image, canvas); return { data: { text: "税込 1639 円", confidence: 90 } } } } },
   }
-  const readSource = source.slice(source.indexOf("  const readPrice = async"), source.indexOf("\n  useEffect(() => {\n    if (!open || !session || !enableOcr)"))
+  const readSource = scannerCode("  const readPrice = async", "  function clearPending()")
   const read = new Function(...Object.keys(context), `${readSource}\nreturn readPrice`)(...Object.values(context))
   assert.deepEqual(await read({ x: 500, y: 2000, width: 1500, height: 100 }, snapshot), { price: "1639", automatic: true })
   assert.equal(drawn[0], snapshot)
