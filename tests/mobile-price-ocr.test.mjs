@@ -111,6 +111,28 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
         }
       }
     }
+    // Separate the printed JAN from two small amounts. Dim fixtures also
+    // exercise the crop's own background instead of the sheet's white border.
+    for (const mode of ["distant", "dim"]) {
+      for (const [net, gross] of [["980", "1078"], ["1280", "1408"], ["3200", "3456"], ["880", "968"], ["980", "1088"]]) {
+        for (const side of ["above", "below"]) {
+          const tiny = mode === "distant"
+          const y = side === "above" ? 115 : 490
+          ctx.save()
+          ctx.fillStyle = tiny ? "white" : "#555"
+          ctx.fillRect(0, 0, canvas.width, canvas.height)
+          ctx.font = tiny ? "bold 24px Arial" : "bold 44px Arial"
+          ctx.textAlign = "center"
+          ctx.fillStyle = tiny ? "#222" : "#373737"
+          ctx.fillText(net, 400, y)
+          ctx.fillText(gross, 400, y + (tiny ? 30 : 52))
+          ctx.restore()
+          const price = await readNearbyPrices(reader, canvas, anchor)
+          results.push({ mode, net, side, price, calls, expected: gross === "1088" ? "" : gross })
+          calls = 0
+        }
+      }
+    }
     // A separate set uses smaller red prices, different amounts and off-centre positions.
     for (const [net, gross] of [["358", "386"], ["480", "528"], ["1500", "1650"], ["2980", "3218"], ["358", "415"]]) {
       for (const side of ["left", "right"]) {
@@ -249,7 +271,7 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
     const calls = group.reduce((sum, r) => sum + r.calls, 0)
     t.diagnostic("OCR fixture " + mode + " correct " + hits.length + "/" + valid.length +
       " calls " + calls + " misses " + valid.filter(r => !r.price).map(r => r.side[0] + r.net + "(" + r.calls + ")").join(","))
-    const minimum = { neighbours: 2, "#202530": 10, "#b71924": 10, clear: 8, tilt: 11, glare: 11, motion: 8, combined: 11, small: 4, rotatedJAN: 4 }
+    const minimum = { distant: 6, dim: 6, neighbours: 2, "#202530": 10, "#b71924": 10, clear: 8, tilt: 11, glare: 11, motion: 8, combined: 11, small: 4, rotatedJAN: 4 }
     assert.ok(hits.length >= minimum[mode], JSON.stringify(group))
   }
   assert.deepEqual(results.filter(r => r.price && r.price !== r.expected), [])

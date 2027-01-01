@@ -80,6 +80,10 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false, 
   // Use a fraction of the local brightness to cut those weak connections.
   const threshold = separate ? .76 : 1
   const offset = separate ? 8 : 16
+  // Local mean cannot exceed white. Skip integral-image lookups on
+  // bright paper, and only flood-fill rows containing possible strokes.
+  const ceiling = 255 * threshold - offset
+  const activeRows = []
   const radius = Math.max(8, Math.round(w / 30))
   for (let y = 0; y < h; y++) {
     const top = y > radius ? y - radius : 0
@@ -89,19 +93,25 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false, 
     const botOff = bottom * stride
     const grayOff = y * w
     const inkOff = (y + 1) * padW + 1
+    let active = false
     for (let x = 0; x < w; x++) {
+      const value = gray[grayOff + x]
+      if (inverted ? value <= 155 : value >= ceiling) continue
       const left = x > radius ? x - radius : 0
       const right = x + radius + 1 < w ? x + radius + 1 : w
       const sum = integral[botOff + right] - integral[topOff + right] - integral[botOff + left] + integral[topOff + left]
       const area = (right - left) * dy
-      const value = gray[grayOff + x]
-      if (inverted ? value > 155 && (value - 46) * area > sum :
-        (value + offset) * area < sum * threshold) ink[inkOff + x] = 1
+      if (inverted ? (value - 46) * area > sum :
+        (value + offset) * area < sum * threshold) {
+        ink[inkOff + x] = 1
+        active = true
+      }
     }
+    if (active) activeRows.push(y)
   }
 
   const shapes = []
-  for (let y = 0; y < h; y++) {
+  for (const y of activeRows) {
     const base = (y + 1) * padW + 1
     for (let x = 0; x < w; x++) {
       const start = base + x

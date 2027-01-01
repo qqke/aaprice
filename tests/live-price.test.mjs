@@ -5,6 +5,20 @@ import { captureBounds, createLiveBurst, createShelfTracker, decidePrice, locate
 import { createLivePriceQueue } from "../src/lib/shelf-live-queue.mjs"
 import { liveLabelGuide, shelfLabelLimits } from "../src/lib/shelf-barcodes.mjs"
 
+import { nearbyPricePairs } from "../src/lib/shelf-nearby-prices.mjs"
+
+test("distant centred prices exclude printed JAN fragments and neighbouring fine print", () => {
+  const anchor = { x: .3, width: .4, y: .5 }
+  const line = (x, y) => ({ x, y, width: 48, height: 16 })
+  const count = (...lines) => nearbyPricePairs(lines, 800, 640, anchor).length
+  assert.equal(count(line(376, 120), line(376, 148)), 1)
+  assert.equal(count(line(376, 480), line(376, 510)), 1)
+  assert.equal(count(line(376, 351), line(376, 378)), 0)
+  assert.equal(count(line(240, 125), line(240, 152)), 0)
+  assert.equal(count(line(376, 120), line(376, 480)), 0)
+  assert.equal(count(line(376, 120), line(376, 161)), 0)
+})
+
 const paired = { price: "1408", layout: "above" }
 test("one frame or unpaired numbers cannot approve a price", async () => {
   const result = await readBurst([{ time: 1 }, { time: 1 }], () => paired)

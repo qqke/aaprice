@@ -23,7 +23,14 @@ export function nearbyPricePairs(lines, width, height, barcode) {
       if (h < span * .07) {
         const beside = Math.max(a.x + a.width, b.x + b.width) <= left || Math.min(a.x, b.x) >= right
         const overlap = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
-        if (!beside || h < span * .04 || Math.min(a.height, b.height) < h * .72 ||
+        // A distant tax pair may also be centred well above or below the JAN.
+        // Require two short, aligned rows clear of the human-readable code.
+        const centered = [a, b].every(line => line.x >= left && line.x + line.width <= right &&
+          Math.abs(line.x + line.width / 2 - left - span / 2) <= span * .22 &&
+          Math.abs(line.y + line.height / 2 - y) >= span * .28 + line.height / 2 &&
+          line.width >= line.height * 1.35 && line.width <= line.height * 4) &&
+          Math.abs(a.y - b.y) <= h * 2.2
+        if ((!beside && !centered) || h < span * .04 || Math.min(a.height, b.height) < h * .72 ||
             overlap < .5 * Math.min(a.width, b.width) || Math.abs(a.y - b.y) < h * .85) continue
       }
       const gapX = Math.max(a.x - b.x - b.width, b.x - a.x - a.width)
@@ -132,6 +139,30 @@ function reduceGlare(pixels, width, slot) {
   }
 }
 
+// In dim light the white padding can dominate Tesseract's threshold.
+// Estimate ink and paper inside each actual crop, never across price rows.
+function normalizeExposure({ data }, stride, x, y, width, height) {
+  const histogram = new Uint32Array(256)
+  const end = (y + height) * stride
+  for (let row = y * stride; row < end; row += stride) {
+    for (let i = (row + x) * 4, stop = i + width * 4; i < stop; i += 4) {
+      histogram[(data[i] + 2 * data[i + 1] + data[i + 2]) >> 2]++
+    }
+  }
+  let low = 0, high = 255, dark = 0, light = 0
+  const tail = width * height * .05
+  while (low < 255 && (dark += histogram[low]) < tail) low++
+  while (high > 0 && (light += histogram[high]) < tail) high--
+  if (high - low < 18 || (high > 220 && low < 140)) return
+  const gain = 255 / (high - low)
+  for (let row = y * stride; row < end; row += stride) {
+    for (let i = (row + x) * 4, stop = i + width * 4; i < stop; i += 4) {
+      const gray = (data[i] + 2 * data[i + 1] + data[i + 2]) / 4
+      data[i] = data[i + 1] = data[i + 2] = (gray - low) * gain
+    }
+  }
+}
+
 // Restore gaps between digits connected by horizontal camera motion.
 // Use only the failed read's second pass, after scaling to a known height.
 function sharpenJoined(data, width, slot, index) {
@@ -224,6 +255,12 @@ async function readPairs(worker, canvas, barcode, guide, findLines, separate, ev
         rgba[i] = rgba[i + 1] = rgba[i + 2] = ((inverted ? 255 - gray : gray) - 140) * 2 + 128
       }
     } else {
+      crops.forEach((line, i) => {
+        if (line.angle) return
+        const scale = Math.min(4, size / line.height)
+        normalizeExposure(pixels, sheet.width, 10, i * slot + (slot - size) / 2,
+          Math.round(line.width * scale), Math.round(line.height * scale))
+      })
       reduceGlare(pixels, sheet.width, slot)
       candidates.forEach((line, i) => {
         if (line.joined) sharpenJoined(pixels.data, sheet.width, slot, i)

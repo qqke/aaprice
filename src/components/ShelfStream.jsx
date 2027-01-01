@@ -47,7 +47,7 @@ export default function ShelfStream({ renderReview, recent, review, checking, on
     const photoCtx = photo.getContext("2d", { alpha: false })
     let stream, timer, frameRequest, duplicate = false, stopped = false
     const tracker = createShelfTracker()
-    let retries = 0, retryAfter = 0
+    let retries = 0, capturedAt = 0
     function stop(message) {
       if (stopped) return
       stopped = true
@@ -139,7 +139,8 @@ export default function ShelfStream({ renderReview, recent, review, checking, on
               } else if (state === "new") {
                 activeUntil = started + 1100
                 interval = 32
-                retries = retryAfter = 0
+                retries = 0
+                capturedAt = started
                 const result = callbacks.current.onCapture(code, source, barcode, frameTime)
                 duplicate = Boolean(result.duplicate)
                 if (result.accepted) tracker.accept(code)
@@ -153,13 +154,24 @@ export default function ShelfStream({ renderReview, recent, review, checking, on
                   if (retries >= 2 || row.candidates?.length > 1) {
                     setMessage("请点下方条码核对含税价，或继续扫下一件。")
                     duplicate = true
-                  } else if (!retryAfter) {
-                    retryAfter = performance.now() + (row.candidates?.length === 1 ? 120 : 300)
-                    setMessage("请保持条码和价格同时入框，正在补读。")
-                  } else if (performance.now() >= retryAfter) {
-                    const result = callbacks.current.onCapture(code, source, barcode, frameTime)
-                    if (result.accepted) { retries++; retryAfter = 0; duplicate = Boolean(result.duplicate) }
-                    setMessage(result.message)
+                  } else {
+                    // The lens has been settling while OCR runs. Wait only
+                    // for the remaining focus interval, on a fresh exposure.
+                    const wait = (row.candidates?.length === 1 ? 120 : 300) - (started - capturedAt)
+                    if (wait > 0) {
+                      interval = Math.min(100, wait)
+                      setMessage("请保持条码和价格同时入框，正在补读。")
+                    } else {
+                      const result = callbacks.current.onCapture(code, source, barcode, frameTime)
+                      if (result.accepted) {
+                        retries++
+                        capturedAt = started
+                        duplicate = Boolean(result.duplicate)
+                        activeUntil = started + 1100
+                        interval = 32
+                      } else interval = 110
+                      setMessage(result.message)
+                    }
                   }
                 } else {
                   const feedback = callbacks.current.onSample(code, source, barcode, frameTime)
