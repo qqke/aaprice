@@ -481,7 +481,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
           <Input aria-label="搜索扫描入库门店" placeholder="搜索当前门店" value={storeQuery} disabled={!chooseStore} onChange={(event) => setStoreQuery(event.target.value)} />
           <select aria-label="扫描入库门店" className="w-full rounded-lg border bg-background p-2" value={scanStore?.id || ""} disabled={!chooseStore} onChange={(event) => setScanStore(scanStores.find((store) => String(store.id) === event.target.value) || null)}><option value="">请选择当前门店</option>{scanStore && !scanStores.some((store) => store.id === scanStore.id) && <option value={scanStore.id}>{scanStore.name}</option>}{scanStores.map((store) => <option key={store.id} value={store.id}>{store.name} · {store.city || store.address}</option>)}</select>
           {storeSearch.error && <button type="button" className="min-h-11" onClick={storeSearch.retry}>门店加载失败，点此重试</button>}
-          <p className="text-xs text-muted-foreground">{storeSearch.busy ? "正在查找门店…" : scanStore ? "保存后将更新该门店的公开报价。" : "请选择门店，保存后将更新公开报价。"}</p>}
+          <p className="text-xs text-muted-foreground">{storeSearch.busy ? "正在查找门店…" : scanStore ? "保存后将更新该门店的公开报价。" : "请选择门店，保存后将更新公开报价。"}</p>
         </div>}
         {showCamera && (cameraAvailable || readingImage || lookingUp) && <div ref={stageRef} hidden={Boolean(pendingProduct)} className={`scanner-stage${enableOcr ? " scanner-shelf" : ""}`}>
           <video ref={videoRef} muted playsInline className="absolute inset-0 h-full w-full object-cover" aria-label="条码扫描相机预览" />
