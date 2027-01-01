@@ -32,11 +32,12 @@ export function mergeShelfEntries(rows, entries, store, createRow) {
       next.push({ ...createRow(store, code, price), error })
       continue
     }
-    const key = quoteKey({ code, store, member: false })
+    const incoming = createRow(store, code, price)
+    const key = quoteKey(incoming)
     const i = index.get(key)
     if (i === undefined) {
       index.set(key, next.length)
-      next.push(createRow(store, code, price))
+      next.push(incoming)
     } else {
       next[i] = { ...next[i], price, priceEdited: true, error: "" }
     }

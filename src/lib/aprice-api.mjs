@@ -414,12 +414,13 @@ export async function deleteAccount() {
   }
 }
 
-async function userPage(table, select, userId, { limit, offset }, defaultLimit, maxLimit = 200) {
+async function userPage(table, select, userId, { limit, offset, productId }, defaultLimit, maxLimit = 200) {
   const session = await requireSession()
   return request(table, {
     token: session.access_token,
     query: {
       select, user_id: `eq.${userId || session.user.id}`, order: "created_at.desc,id.desc",
+      ...(table === "user_price_logs" && productId ? { product_id: `eq.${productId}` } : {}),
       limit: boundedInt(limit, defaultLimit, maxLimit),
       offset: Math.max(0, Math.trunc(Number(offset)) || 0),
     },
@@ -445,6 +446,22 @@ export async function submitStorePrice(entry) {
 
 export const fetchFavorites = (userId, options = {}) => userPage("favorites", options.full ? "*" : "id,entity_type,entity_id,created_at", userId, options, 200)
 
+export async function fetchFavoriteFlags(entityType, ids) {
+  const values = [...new Set(ids.map(String))]
+  const session = await requireSession()
+  const flags = []
+  for (let i = 0; i < values.length; i += 80) {
+    const batch = values.slice(i, i + 80)
+    const page = await request("favorites", {
+      token: session.access_token,
+      query: { select: "entity_id,entity_type", user_id: `eq.${session.user.id}`, entity_type: `eq.${entityType}`,
+        entity_id: `in.(${quoteInList(batch)})`, limit: batch.length },
+    })
+    flags.push(...page)
+  }
+  return flags
+}
+
 export async function fetchFavoritePriceChanges(payload = {}) {
   const summary = firstRow(await userRpc("fetch_favorite_price_changes", { payload }))
   return { days: Number(summary?.days) || 7, items: rows(summary?.items) }
@@ -453,7 +470,7 @@ export async function fetchFavoritePriceChanges(payload = {}) {
 export const fetchMyPriceAlerts = async () => rows(await userRpc("fetch_my_price_alerts"))
 export const upsertPriceAlert = (payload) => userRpc("upsert_price_alert", { payload })
 
-export async function toggleFavorite(entityType, entityId) {
+export async function toggleFavorite(entityType, entityId, desired) {
   if (!["product", "store"].includes(entityType) || !String(entityId || "").trim()) {
     throw new TypeError("toggleFavorite requires entityType ('product' | 'store') and non-empty entityId")
   }
@@ -462,6 +479,7 @@ export async function toggleFavorite(entityType, entityId) {
     token: session.access_token,
     query: { select: "id", user_id: `eq.${session.user.id}`, entity_type: `eq.${entityType}`, entity_id: `eq.${entityId}`, limit: 1 },
   })
+  if (desired === Boolean(existing?.[0]?.id)) return { action: desired ? "added" : "removed" }
   if (existing?.[0]?.id) {
     await request("favorites", { method: "DELETE", token: session.access_token, query: { id: `eq.${existing[0].id}` }, prefer: "return=representation" })
     return { action: "removed" }

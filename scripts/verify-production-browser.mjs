@@ -37,6 +37,10 @@ try {
   const list = page.getByRole("dialog", { name: "比价清单" })
   await list.getByRole("heading", { level: 3 }).first().waitFor()
   await list.getByText(/已查价\s*1\/1/).waitFor({ timeout: 20_000 })
+  const refreshed = page.waitForResponse(response => response.url().includes("/rpc/public_store_quotes") && response.request().method() === "POST" && response.ok())
+  await list.getByRole("button", { name: "刷新报价", exact: true }).first().click()
+  await refreshed
+  await list.getByText(/已查价\s*1\/1/).waitFor()
   await list.getByRole("button", { name: "关闭", exact: true }).click()
   await product.getByRole("button", { name: /^移出比价 / }).click()
   await page.locator("#view-compare").waitFor({ state: "detached" })

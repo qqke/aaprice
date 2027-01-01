@@ -15,7 +15,7 @@ import {
 
   fetchCommercialOffers,
   fetchCurrentProfile,
-  fetchFavorites,
+  fetchFavoriteFlags,
   fetchStoresByIds,
   fetchPersonalLogs,
   fetchStoreQuotes,
@@ -52,6 +52,11 @@ export default function ProductApp() {
   const [stores, setStores] = useState([])
   const [favorites, setFavorites] = useState([])
   const [logs, setLogs] = useState([])
+  const [favoriteBusy, setFavoriteBusy] = useState(false)
+  const [productPending, setProductPending] = useState(true)
+  const [storesPending, setStoresPending] = useState(false)
+  const [moreLogs, setMoreLogs] = useState(false)
+  const [loadingLogs, setLoadingLogs] = useState(false)
 
   const [pricePreview, setPricePreview] = useState(null)
   const [previewError, setPreviewError] = useState("")
@@ -78,9 +83,29 @@ export default function ProductApp() {
   const [form, setForm] = useState({ store_id: requestedStoreId, price_yen: /^\d+$/.test(scannedPrice) ? scannedPrice : "", note: "", evidence_url: "", share_to_public: false })
   const storeSearchResult = useStoreSearch(storeSearch, { enabled: Boolean(session), location, physicalOnly: true })
 
+  const loadHistory = async (userId, id, offset = 0) => {
+    setLoadingLogs(true)
+    try {
+      const page = await fetchPersonalLogs(userId, { productId: id, offset, limit: 11 })
+      setMoreLogs(page.length > 10)
+      setLogs(items => [...items.slice(0, offset), ...page.slice(0, 10)])
+    } finally { setLoadingLogs(false) }
+  }
+
+  useEffect(() => {
+    if (!session || !priceRows.length) return
+    let active = true
+    setStoresPending(true)
+    fetchFavoriteFlags("store", offersFromPriceRows(priceRows).map(offer => offer.id)).then(flags => {
+      if (active) setFavorites(items => [...items.filter(item => item.entity_type !== "store"), ...flags])
+    }).catch(error => { if (active) setStatus(friendlyApiError(error)) })
+      .finally(() => { if (active) setStoresPending(false) })
+    return () => { active = false }
+  }, [session, priceRows])
+
   const loadPrivate = async (id, activeSession) => {
     const [storeResult, favoriteResult, logResult] = await Promise.allSettled([
-      fetchStoresByIds(requestedStoreId ? [requestedStoreId] : []), fetchFavorites(activeSession.user.id), fetchPersonalLogs(activeSession.user.id),
+      fetchStoresByIds(requestedStoreId ? [requestedStoreId] : []), fetchFavoriteFlags("product", [id]), loadHistory(activeSession.user.id, id),
     ])
     const validStores = storeResult.status === "fulfilled" ? storeResult.value.filter(store => !isOnlineStore(store)) : []
     setStores(validStores)
@@ -88,11 +113,12 @@ export default function ProductApp() {
       setForm(value => ({ ...value, store_id: "" }))
       setStatus("指定的实体门店未能加载，请重新搜索并选择。")
     }
+    setProductPending(false)
     if (favoriteResult.status === "fulfilled") {
-      setFavorites(favoriteResult.value)
+      setFavorites(items => [...items.filter(item => item.entity_type !== "product"), ...favoriteResult.value])
       if (favoriteResult.value.some((item) => item.entity_type === "product" && String(item.entity_id) === String(id))) void recordTelemetryEvent("favorite_revisited", { entity_type: "product", product_id: id }).catch(() => {})
     }
-    if (logResult.status === "fulfilled") setLogs(logResult.value.filter((item) => String(item.product_id) === String(id)))
+
 
     const failed = [storeResult, favoriteResult, logResult].find((result) => result.status === "rejected")
     if (failed) setStatus(friendlyApiError(failed.reason))
@@ -219,13 +245,20 @@ export default function ProductApp() {
     setForm((value) => ({ ...value, store_id: storeId, price_yen: value.price_yen || (latestPrice ? String(latestPrice) : "") }))
   }
 
-  const favoriteProduct = async () => {
+  const changeFavorite = async (type, id, desired) => {
+    if (favoriteBusy) return
+    setFavoriteBusy(true)
     try {
-      const result = await toggleFavorite("product", productId)
-      setFavorites((items) => result.action === "added" ? [...items, { entity_type: "product", entity_id: productId }] : items.filter((item) => !(item.entity_type === "product" && String(item.entity_id) === String(productId))))
-      setStatus(result.action === "added" ? "已收藏商品。" : "已取消商品收藏。")
+      await toggleFavorite(type, id, desired)
+      setFavorites(items => {
+        const rest = items.filter(item => item.entity_type !== type || String(item.entity_id) !== String(id))
+        return desired ? [...rest, { entity_type: type, entity_id: id }] : rest
+      })
+      setStatus(`${desired ? "已收藏" : "已取消收藏"}${type === "product" ? "商品" : "门店"}。`)
     } catch (error) { setStatus(friendlyApiError(error)) }
+    finally { setFavoriteBusy(false) }
   }
+  const favoriteProduct = () => changeFavorite("product", productId, !productFavorite)
 
   const compareProduct = () => {
     let ids = [productId]
@@ -242,13 +275,6 @@ export default function ProductApp() {
   }
   const commercialSection = commercialOffer && <section className="app-enter border-y py-5"><div className="flex items-center justify-between gap-4"><div><p className="text-xs text-muted-foreground">合作链接 · 购买可能为 LOWPRICE 带来收益</p><h2 className="mt-1 font-semibold">楽天市场购买</h2></div><CommercialPurchaseButton offer={commercialOffer} source="product" variant="outline" onClick={openCommercialOffer} disabled={commercialBusy}>{commercialBusy ? <LoaderCircle className="animate-spin" /> : <ArrowLeft className="rotate-180" />}{commercialBusy ? "跳转中" : "合作购买"}</CommercialPurchaseButton></div>{commercialStatus && <p className="mt-3 text-xs text-muted-foreground" role="status">{commercialStatus}</p>}</section>
 
-  const favoriteStore = async (storeId) => {
-    try {
-      const result = await toggleFavorite("store", storeId)
-      setFavorites((items) => result.action === "added" ? [...items, { entity_type: "store", entity_id: storeId }] : items.filter((item) => !(item.entity_type === "store" && String(item.entity_id) === String(storeId))))
-      setStatus(result.action === "added" ? "已收藏门店。" : "已取消门店收藏。")
-    } catch (error) { setStatus(friendlyApiError(error)) }
-  }
 
   const priceField = <label><span className="mb-2 block text-sm font-medium">价格（日元）</span><Input ref={priceInputRef} type="number" min="1" inputMode="numeric" value={form.price_yen} onChange={(event) => setForm({ ...form, price_yen: event.target.value })} required /></label>
 
@@ -281,8 +307,7 @@ export default function ProductApp() {
       savedPersonalEntries.current.delete(entryKey)
       setStatus(successMessage)
       try {
-        const refreshedLogs = await fetchPersonalLogs(session.user.id)
-        setLogs(refreshedLogs.filter((item) => String(item.product_id) === String(productId)))
+        await loadHistory(session.user.id, productId)
       } catch {
         setStatus(`${successMessage} 记录列表暂未刷新，请刷新页面查看。`)
       }
@@ -342,7 +367,7 @@ export default function ProductApp() {
             </div>}
             {offers.length > 1 && recommendedOffer && (!session || !recordOpen) && <div className="product-mobile-actions mt-3 lg:hidden">
               <div className="flex gap-2"><Button asChild className="min-w-0 flex-1"><a href={getMapUrl(recommendedOffer)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "mobile_recommendation", product_id: productId, store_id: recommendedOffer.id }).catch(() => {})}><MapPin />{recommendedOffer.member ? "会员价门店" : closestOfferId ? "最近门店" : "最低价门店"}</a></Button>
-                {session ? <Button variant="outline" size="icon-lg" aria-label="收藏商品" aria-pressed={productFavorite} onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} /></Button> : <Button asChild variant="outline"><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>登录收藏</a></Button>}</div>
+                {session ? <Button variant="outline" size="icon-lg" aria-label="收藏商品" aria-pressed={productFavorite} disabled={favoriteBusy || productPending} onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} /></Button> : <Button asChild variant="outline"><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>登录收藏</a></Button>}</div>
             </div>}
             {offers.length !== 1 && <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-lg font-semibold">门店报价{offers.length > 0 && <span className="ml-2 text-sm font-normal text-muted-foreground">{offers.length} 家</span>}</h2>
@@ -353,7 +378,7 @@ export default function ProductApp() {
                   const isFavorite = favorites.some((item) => item.entity_type === "store" && String(item.entity_id) === String(offer.id))
                   const mapUrl = getMapUrl(offer)
                   const premium = offer.price - stats.min
-                  return <div key={offer.id} className="store-row"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2">{offers.length > 1 && <h3 className="font-medium">{offer.name}</h3>}{offers.length > 1 && offer.price === stats.min && <Badge>最低</Badge>}{offers.length > 1 && String(offer.id) === String(closestOfferId) && <Badge variant="outline">最近</Badge>}</div><p className="mt-1 text-xs text-muted-foreground">{offer.address || offer.chain}{offer.distance !== null && ` · ${formatDistance(offer.distance)}`}{offers.length > 1 && ` · ${formatDate(offer.sampledAt)}`}</p></div>{offers.length > 1 && <div className="store-amount text-right"><p className="font-mono text-xl font-semibold">{formatPrice(offer.price)}</p><p className="text-xs text-muted-foreground">{offer.member ? "会员价" : "店头价"}{premium > 0 && ` · 比最低多 ${formatPrice(premium)}`}</p></div>}{session && <Button variant="ghost" size="icon" onClick={() => favoriteStore(offer.id)} aria-label={isFavorite ? `取消收藏 ${offer.name}` : `收藏 ${offer.name}`}><Heart className={isFavorite ? "fill-current text-primary" : ""} /></Button>}{mapUrl && <Button asChild variant="outline" size="sm"><a href={mapUrl} target="_blank" rel="noreferrer" aria-label={`在地图查看 ${offer.name}`} onClick={() => void recordTelemetryEvent("map_opened", { product_id: productId, store_id: offer.id }).catch(() => {})}><MapPin />地图</a></Button>}</div>
+                  return <div key={offer.id} className="store-row"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2">{offers.length > 1 && <h3 className="font-medium">{offer.name}</h3>}{offers.length > 1 && offer.price === stats.min && <Badge>最低</Badge>}{offers.length > 1 && String(offer.id) === String(closestOfferId) && <Badge variant="outline">最近</Badge>}</div><p className="mt-1 text-xs text-muted-foreground">{offer.address || offer.chain}{offer.distance !== null && ` · ${formatDistance(offer.distance)}`}{offers.length > 1 && ` · ${formatDate(offer.sampledAt)}`}</p></div>{offers.length > 1 && <div className="store-amount text-right"><p className="font-mono text-xl font-semibold">{formatPrice(offer.price)}</p><p className="text-xs text-muted-foreground">{offer.member ? "会员价" : "店头价"}{premium > 0 && ` · 比最低多 ${formatPrice(premium)}`}</p></div>}{session && <Button variant="ghost" size="icon" disabled={favoriteBusy || storesPending} onClick={() => changeFavorite("store", offer.id, !isFavorite)} aria-label={isFavorite ? `取消收藏 ${offer.name}` : `收藏 ${offer.name}`}><Heart className={isFavorite ? "fill-current text-primary" : ""} /></Button>}{mapUrl && <Button asChild variant="outline" size="sm"><a href={mapUrl} target="_blank" rel="noreferrer" aria-label={`在地图查看 ${offer.name}`} onClick={() => void recordTelemetryEvent("map_opened", { product_id: productId, store_id: offer.id }).catch(() => {})}><MapPin />地图</a></Button>}</div>
                 })}</div><p className="mt-3 text-xs leading-relaxed text-muted-foreground">实体店价格请以店头结算为准。</p></> : priceLoading ? <p role="status" className="flex items-center gap-2 py-6"><LoaderCircle className="animate-spin" />正在查询报价…</p> :
               <div className="mt-3 rounded-2xl border border-dashed p-4">
                 <p className="mb-3 text-sm text-muted-foreground">{pricesLoaded ? "暂无近期报价。看到店内价格时，可以先记下来。" : "门店报价暂时无法加载。"}</p>
@@ -366,7 +391,7 @@ export default function ProductApp() {
           </section>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={compareProduct}><Scale />加入比价</Button>
-            {session ? <Button variant="outline" className={offers.length > 1 && recommendedOffer && (!session || !recordOpen) ? "hidden lg:inline-flex" : ""} onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} />{productFavorite ? "已收藏" : "收藏"}</Button>
+            {session ? <Button variant="outline" className={offers.length > 1 && recommendedOffer && (!session || !recordOpen) ? "hidden lg:inline-flex" : ""} disabled={favoriteBusy || productPending} onClick={favoriteProduct}><Heart className={productFavorite ? "fill-current" : ""} />{productFavorite ? "已收藏" : "收藏"}</Button>
               : <Button asChild variant="outline" className={offers.length > 1 && recommendedOffer && (!session || !recordOpen) ? "hidden lg:inline-flex" : ""}><a href={appPath(`/login/?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`)}>登录收藏</a></Button>}
           </div>
               {commercialSection}
@@ -390,7 +415,7 @@ export default function ProductApp() {
                 </form>
               </details>}
 
-              {logs.length > 0 && <details><summary className="cursor-pointer text-lg font-semibold">查看我的历史记录</summary><div className="mt-5 divide-y border-y">{logs.slice(0, 10).map((log) => <div key={log.id} className="flex items-center justify-between gap-4 py-4"><div><p className="font-medium">{log.stores?.name || "未指定门店"}</p><p className="mt-1 text-xs text-muted-foreground">{log.purchased_at || log.created_at} · {log.note || "无备注"}</p></div><span className="font-mono font-semibold">{formatPrice(log.price_yen)}</span></div>)}</div></details>}
+              {logs.length > 0 && <details><summary className="cursor-pointer text-lg font-semibold">查看我的历史记录</summary><div className="mt-5 divide-y border-y">{logs.map((log) => <div key={log.id} className="flex items-center justify-between gap-4 py-4"><div><p className="font-medium">{log.stores?.name || "未指定门店"}</p><p className="mt-1 text-xs text-muted-foreground">{log.purchased_at || log.created_at} · {log.note || "无备注"}</p></div><span className="font-mono font-semibold">{formatPrice(log.price_yen)}</span></div>)}</div>{moreLogs && <Button variant="outline" disabled={loadingLogs} onClick={() => loadHistory(session.user.id, productId, logs.length).catch(error => setStatus(friendlyApiError(error)))}>查看更多记录</Button>}</details>}
 
         </div>
       </section>

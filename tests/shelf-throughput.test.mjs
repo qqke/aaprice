@@ -130,3 +130,12 @@ test("lost receipts retry with the draft ID, while pre-upgrade drafts can recove
   assert.equal(ledger.size, 1)
   assert.equal(ledger.get(modern.id).price_yen, 4600)
 })
+
+test("Tokyo midnight separates recovered shelf drafts, including JAN aliases", () => {
+  const old = { ...create(shop, "96385074", "398"), collectedAt: "2026-12-31T14:59:59Z" }
+  const next = (...args) => ({ ...create(...args), collectedAt: "2026-12-31T15:00:00Z" })
+  const rows = mergeShelfEntries([old], [{ code: "000096385074", price: "298" }, { code: "96385074", price: "288" }], shop, next)
+  assert.deepEqual(readyShelfRows(rows).map(row => [row.price, row.collectedAt]), [
+    ["398", old.collectedAt], ["288", "2026-12-31T15:00:00Z"],
+  ])
+})

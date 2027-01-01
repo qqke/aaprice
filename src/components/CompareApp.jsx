@@ -145,7 +145,7 @@ function LoginDialog({ open, onOpenChange, onSignedIn }) {
 const ProductCard = memo(function ProductCard({ product, featured, selected, selectionFull, onToggle, location, priceLoading, priceChecked, priceError }) {
   const stats = getPriceStats(product)
   const closest = getClosestOffer(product, location)
-  const preview = priceChecked ? null : product.pricePreview
+  const preview = product.pricePreview
   const hasPrices = stats.storeCount > 0 || Boolean(preview)
   const sourceCount = stats.storeCount || preview?.storeCount || 0
   const minimumPrice = stats.storeCount ? stats.min : preview?.minPrice
@@ -171,8 +171,8 @@ const ProductCard = memo(function ProductCard({ product, featured, selected, sel
               </Button>
             </div>
             {hasPrices && <p className="text-xs leading-relaxed text-muted-foreground">{sourceCount} 家门店 · {getPriceFreshness(sampledAt).label}{stats.saving > 0 && <strong className="text-primary"> · 差 {formatPrice(stats.saving)}</strong>}</p>}
-            {stats.bestOffer && <p className="mt-1 text-xs">最低价来自 {stats.bestOffer.name}</p>}
-            {closest && <p className="mt-1 text-xs text-muted-foreground">最近 {closest.name} · {formatPrice(closest.price)}{closest.member && " 会员价"} · {formatDistance(closest.distance)}</p>}
+            {closest && closest.id !== stats.bestOffer?.id && <p className="mt-1 text-xs text-muted-foreground">最近 {closest.name} · {formatPrice(closest.price)}{closest.member && " 会员价"} · {formatDistance(closest.distance)}</p>}
+            {stats.bestOffer && <p className="mt-1 truncate text-xs">最低价来自 {stats.bestOffer.name}{closest && closest.id === stats.bestOffer.id && ` · 最近 ${formatDistance(closest.distance)}`}</p>}
             {/軽減税率/.test(product.category) && <p className="mt-1 text-xs text-muted-foreground">来源标注：轻减税率</p>}
           </div>
         </div>
@@ -181,28 +181,39 @@ const ProductCard = memo(function ProductCard({ product, featured, selected, sel
   )
 })
 
-function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers, onCommercial, onRemove, onLoadPrices, priceLoading, priceChecked, priceErrors, session, onClear, missingCount }) {
+function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers, onCommercial, onRemove, onLoadPrices, priceStatus, session, onClear, missingCount }) {
   const [shareStatus, setShareStatus] = useState("")
   const [commercialStatus, setCommercialStatus] = useState("")
   const summary = getBasketSummary(selectedProducts)
   const memberMinimum = selectedProducts.some(product => getPriceStats(product).bestOffer?.member)
-  // Attempt each item once per opening. An error stays visible until explicit retry.
+  const completed = useRef("")
   const attempted = useRef(new Set())
+  const refreshing = supabaseConfigured && selectedProducts.some(({ id }) => priceStatus[id]?.loading || !attempted.current.has(id))
+  const outdated = selectedProducts.some(({ id }) => priceStatus[id]?.error)
   useEffect(() => {
     if (!open) {
+      completed.current = ""
       attempted.current.clear()
       return
     }
     if (!supabaseConfigured) return
-    let slots = 4 - selectedProducts.filter(p => priceLoading[p.id]).length
-    for (const { id, offers } of selectedProducts) {
+    let slots = 4 - selectedProducts.filter(p => priceStatus[p.id]?.loading).length
+    for (const { id } of selectedProducts) {
       if (slots <= 0) break
-      if (offers.length || priceChecked[id] || priceLoading[id] || attempted.current.has(id)) continue
+      if (attempted.current.has(id)) continue
+      if (priceStatus[id]?.loading) { attempted.current.add(id); continue }
       slots--
       attempted.current.add(id)
       void onLoadPrices(id)
     }
-  }, [open, selectedProducts, priceChecked, priceLoading, onLoadPrices])
+    if (!refreshing && !outdated && !missingCount && selectedProducts.length > 1) {
+      const key = JSON.stringify(selectedProducts.map(p => p.id))
+      if (completed.current !== key) {
+        completed.current = key
+        void recordTelemetryEvent("compare_completed", { item_count: selectedProducts.length }).catch(() => {})
+      }
+    }
+  }, [open, selectedProducts, priceStatus, refreshing, outdated, missingCount, onLoadPrices])
   const storeBaskets = useMemo(() => missingCount || selectedProducts.length < 2 ? [] : getStoreBaskets(selectedProducts), [missingCount, selectedProducts])
   const singleStore = getBestSingleStoreBasket(selectedProducts, storeBaskets)
   const split = useMemo(() => missingCount || selectedProducts.some(p => !p.offers.length) ? null :
@@ -215,7 +226,7 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
     url.searchParams.set("compare", selectedProducts.map(({ id }) => id).join(","))
     const names = selectedProducts.slice(0, 3).map(({ name }) => name).join("、")
     const more = selectedProducts.length > 3 ? `等 ${selectedProducts.length} 件商品` : ""
-    const total = summary.pricedCount ? `，已查价 ${summary.pricedCount}/${summary.totalCount} 件，逐件最低合计 ${formatPrice(summary.minimumTotal)}${memberMinimum ? "（含会员价）" : ""}` : ""
+    const total = !refreshing && !outdated && summary.pricedCount ? `，已查价 ${summary.pricedCount}/${summary.totalCount} 件，逐件最低合计 ${formatPrice(summary.minimumTotal)}${memberMinimum ? "（含会员价）" : ""}` : ""
     const text = `${names}${more}${total}`
     try {
       const shareMethod = navigator.share ? "native" : "clipboard"
@@ -240,10 +251,10 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
   const productActions = (product) => {
     const commercialOffer = commercialByProduct.get(String(product.id))
     return <><div className="mt-3 flex flex-wrap gap-2">
-      {!product.offers.length && supabaseConfigured && !priceLoading[product.id] && (priceErrors[product.id] || priceChecked[product.id]) && <Button variant="outline" size="sm" onClick={() => onLoadPrices(product.id)}>重新查询</Button>}
+      {supabaseConfigured && !priceStatus[product.id]?.loading && (priceStatus[product.id]?.error || priceStatus[product.id]?.checked) && <Button variant="outline" size="sm" onClick={() => onLoadPrices(product.id)}>{product.offers.length ? "刷新报价" : "重新查询"}</Button>}
       {commercialOffer && <CommercialPurchaseButton offer={commercialOffer} source="compare" variant="ghost" size="sm" onClick={() => openCommercial(commercialOffer)}>合作购买</CommercialPurchaseButton>}
       <Button asChild variant="ghost" size="sm"><a href={appPath(`/product/?id=${encodeURIComponent(product.id)}`)}>商品详情</a></Button>
-    </div>{!product.offers.length && <p className="mt-2 text-xs text-muted-foreground" role="status">{priceLoading[product.id] ? "正在查询报价…" : priceErrors[product.id] || (priceChecked[product.id] ? "暂无近期报价" : product.pricePreview ? "近期价格仅供参考，查价后计入合计。" : "暂无公开价格预览")}</p>}</>
+    </div>{product.offers.length > 0 && priceStatus[product.id]?.error && <p role="status" className="mt-2 text-xs text-destructive">刷新失败，显示上次报价。{priceStatus[product.id]?.error}</p>}{!product.offers.length && <p className="mt-2 text-xs text-muted-foreground" role="status">{priceStatus[product.id]?.loading ? "正在查询报价…" : priceStatus[product.id]?.error || (priceStatus[product.id]?.checked ? "暂无近期报价" : product.pricePreview ? "近期价格仅供参考，查价后计入合计。" : "暂无公开价格预览")}</p>}</>
   }
 
   return (
@@ -251,6 +262,7 @@ function CompareDialog({ open, onOpenChange, selectedProducts, commercialOffers,
       <DialogContent className={`flex max-h-[90dvh] flex-col gap-0 overflow-hidden p-0 ${selectedProducts.length <= 1 ? "sm:max-w-xl" : "sm:max-w-5xl"}`} onCloseAutoFocus={(event) => { event.preventDefault(); (document.getElementById("view-compare") || document.getElementById("product-search"))?.focus() }}>
         <DialogHeader className="shrink-0 border-b bg-muted/35 px-4 py-4 text-left"><div className="flex items-start justify-between gap-4 pr-8"><div><DialogTitle className="text-xl">比价清单</DialogTitle><DialogDescription className="mt-1">每种商品按一件计算，最多选 {MAX_COMPARE} 件。缺价商品不计入小计。</DialogDescription>{(shareStatus || commercialStatus) && <p className="mt-2 text-xs text-muted-foreground" role="status">{commercialStatus || shareStatus}</p>}</div><Button className="shrink-0" variant="outline" size="sm" onClick={shareList} disabled={!selectedProducts.length || missingCount > 0}><Share2 />分享</Button></div></DialogHeader>
         <div className="min-h-0 overflow-auto px-4 pb-6 sm:px-6">
+          {(refreshing || outdated) && <p role="status" className="pt-3 text-sm text-muted-foreground">{refreshing ? "正在更新报价，合计可能变化…" : "部分报价未更新，请重试后再确认合计。"}</p>}
           {summary.pricedCount > 0 && <div className="flex flex-wrap gap-x-8 gap-y-3 pt-3"><div><p className="text-xs text-muted-foreground">{summary.pricedCount < summary.totalCount + missingCount ? "已报价商品小计" : "逐件最低合计"}{memberMinimum && " · 含会员价"}</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(summary.minimumTotal)}</p></div>{summary.visibleSaving > 0 && <div><p className="text-xs text-muted-foreground">可见差价合计</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(summary.visibleSaving)}</p></div>}{selectedProducts.length > 1 && singleStore && <div><p className="text-xs text-muted-foreground">一店购最低</p><p className="mt-1 font-mono text-2xl font-semibold text-primary">{formatPrice(singleStore.total)}</p><p className="mt-1 break-words text-xs text-muted-foreground">{singleStore.name}{singleStore.premium > 0 && ` · 多 ${formatPrice(singleStore.premium)}`}{singleStore.includesMemberPrice && " · 含会员价"}</p><Button asChild variant="link" size="sm" className="-ml-3 mt-1"><a href={getMapUrl(singleStore)} target="_blank" rel="noreferrer" onClick={() => void recordTelemetryEvent("map_opened", { source: "compare_list", store_id: singleStore.id, item_count: selectedProducts.length }).catch(() => {})}><MapPin />地图查看</a></Button></div>}<p className="w-full text-xs text-muted-foreground">已查价 {summary.pricedCount}/{summary.totalCount + missingCount} 件{selectedProducts.length > 1 && !singleStore && (summary.pricedCount < summary.totalCount + missingCount ? " · 全部查价后计算一店购" : " · 暂无共同实体店")}</p></div>}
           {split && <details className="mt-3 rounded-xl border bg-background p-3 text-sm">
             <summary className="cursor-pointer font-semibold">两店分购 {formatPrice(split.total)}
@@ -304,6 +316,7 @@ export default function CompareApp({ initialScan = false }) {
   const [catalogLoading, setCatalogLoading] = useState(supabaseConfigured)
   const [catalogLoadingMore, setCatalogLoadingMore] = useState(false)
   const [catalogHasMore, setCatalogHasMore] = useState(false)
+  const [previewFailed, setPreviewFailed] = useState(false)
   const [catalogError, setCatalogError] = useState("")
   const [catalogRetry, setCatalogRetry] = useState(0)
   const [catalogReady, setCatalogReady] = useState(false)
@@ -352,9 +365,7 @@ export default function CompareApp({ initialScan = false }) {
   const [authOpen, setAuthOpen] = useState(false)
   const [session, setSession] = useState(null)
   const [isAdmin, setIsAdmin] = useState(false)
-  const [priceLoading, setPriceLoading] = useState({})
-  const [priceChecked, setPriceChecked] = useState({})
-  const [priceErrors, setPriceErrors] = useState({})
+  const [priceStatus, setPriceStatus] = useState({})
   const priceRequestRef = useRef(new Map())
   const commercialBusyRef = useRef(false)
   const [commercialOffers, setCommercialOffers] = useState([])
@@ -526,6 +537,7 @@ export default function CompareApp({ initialScan = false }) {
     setNextPageError("")
     setCatalogLoading(true)
     setCatalogError("")
+    setPreviewFailed(false)
     const timer = setTimeout(async () => {
       try {
         const rows = await searchProducts(query, 30, { curated: true, signal: controller.signal })
@@ -533,7 +545,7 @@ export default function CompareApp({ initialScan = false }) {
         void recordTelemetryEvent("search_completed", { query_present: Boolean(query.trim()), result_count: rows.length }).catch(() => {})
         if (active) {
           const products = rows.map(mapProductRow)
-          const previews = await fetchPublicCatalogPricePreviews(products.map(({ id }) => id), { signal: controller.signal }).catch(() => ({}))
+          const previews = await fetchPublicCatalogPricePreviews(products.map(({ id }) => id), { signal: controller.signal }).catch(() => { if (active) setPreviewFailed(true); return {} })
           if (!active) return
           catalogOffset.current = rows.length
           setCatalog(products.map((product) => previews[product.id] ? { ...product, pricePreview: previews[product.id] } : product))
@@ -612,31 +624,29 @@ export default function CompareApp({ initialScan = false }) {
     if (!supabaseConfigured) return
     const epoch = (priceRequestRef.current.get(id) || 0) + 1
     priceRequestRef.current.set(id, epoch)
-    setPriceLoading((value) => ({ ...value, [id]: true }))
-    setPriceErrors((value) => ({ ...value, [id]: "" }))
+    const finish = status => {
+      if (priceRequestRef.current.get(id) === epoch) setPriceStatus(value => ({ ...value, [id]: status }))
+    }
+    finish({ loading: true })
     try {
       const rows = await fetchStoreQuotes(id)
       if (priceRequestRef.current.get(id) !== epoch) return
       const offers = offersFromPriceRows(rows)
       void recordTelemetryEvent(offers.length ? "price_query_succeeded" : "price_query_empty", { product_id: id, offer_count: offers.length, has_location: Boolean(location) }).catch(() => {})
-      if (selected.length > 1 && selected.every((productId) => productId === id || priceChecked[productId])) {
-        void recordTelemetryEvent("compare_completed", { item_count: selected.length }).catch(() => {})
-      }
-      setCatalog((items) => items.map((product) => product.id === id ? { ...product, offers, pricePreview: offers.length ? product.pricePreview : undefined } : product))
-      setSavedProducts((items) => items.map((product) => product.id === id ? { ...product, offers, pricePreview: offers.length ? product.pricePreview : undefined } : product))
+      const update = items => items.map(product => product.id === id ? { ...product, offers, pricePreview: undefined } : product)
+      setCatalog(update)
+      setSavedProducts(update)
       try {
         const snapshots = sanitizePriceSnapshots(JSON.parse(localStorage.getItem(COMPARE_PRICE_KEY) || "{}"))
         const entries = Object.entries(snapshots).filter(([productId]) => productId !== String(id))
         if (offers.length) entries.push([String(id), { savedAt: Date.now(), offers }])
         localStorage.setItem(COMPARE_PRICE_KEY, JSON.stringify(Object.fromEntries(entries.slice(-MAX_COMPARE))))
       } catch {}
-      setPriceChecked((value) => ({ ...value, [id]: true }))
+      finish({ checked: true })
     } catch (error) {
-      if (priceRequestRef.current.get(id) === epoch) setPriceErrors((value) => ({ ...value, [id]: friendlyApiError(error) }))
-    } finally {
-      if (priceRequestRef.current.get(id) === epoch) setPriceLoading((value) => ({ ...value, [id]: false }))
+      finish({ error: friendlyApiError(error) })
     }
-  }, [location, selected, priceChecked])
+  }, [location])
 
   const openCommercialOffer = async (offer) => {
     if (commercialBusyRef.current) return
@@ -664,7 +674,7 @@ export default function CompareApp({ initialScan = false }) {
       const rows = await searchProducts(query, 30, { offset: catalogOffset.current, curated: true })
       if (epoch !== catalogEpoch.current) return
       const products = rows.map(mapProductRow)
-      const previews = await fetchPublicCatalogPricePreviews(products.map(({ id }) => id)).catch(() => ({}))
+      const previews = await fetchPublicCatalogPricePreviews(products.map(({ id }) => id)).catch(() => { if (epoch === catalogEpoch.current) setPreviewFailed(true); return {} })
       if (epoch !== catalogEpoch.current) return
       catalogOffset.current += rows.length
       setCatalog((items) => {
@@ -741,8 +751,8 @@ export default function CompareApp({ initialScan = false }) {
             <h1 className="sr-only">日本药妆比价</h1>
             <div className="min-w-0">
 
-              <div role="search" aria-label="商品目录" className="search-shell mt-4 flex items-center gap-1 rounded-2xl border bg-card p-1.5 shadow-sm sm:gap-2">
-                <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute z-10 left-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} id="product-search" type="search" maxLength={300} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索商品名、品牌或 JAN 条码" enterKeyHint="search" onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur() }} aria-label="搜索商品" title="搜索商品名、品牌或 JAN 条码" className={`h-12 border-0 bg-transparent pl-10 text-base shadow-none focus-visible:ring-0 ${query ? "pr-14" : "pr-3"}`} />{query && <Button variant="ghost" size="icon" onClick={clearSearch} className="absolute right-0 top-1/2 size-11 -translate-y-1/2" aria-label="清除搜索"><X /></Button>}</div>
+              <div role="search" aria-label="商品目录" className="search-shell mt-1 flex items-center gap-1 rounded-2xl border bg-card p-1.5 shadow-sm sm:gap-2">
+                <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute z-10 left-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" /><Input ref={searchInput} id="product-search" type="search" maxLength={300} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="商品名、品牌或条码" enterKeyHint="search" onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur() }} aria-label="搜索商品" title="搜索商品名、品牌或 JAN 条码" className={`h-12 border-0 bg-transparent pl-10 text-base shadow-none focus-visible:ring-0 ${query ? "pr-14" : "pr-3"}`} />{query && <Button variant="ghost" size="icon" onClick={clearSearch} className="absolute right-0 top-1/2 size-11 -translate-y-1/2" aria-label="清除搜索"><X /></Button>}</div>
               </div>
             </div>
           </div>
@@ -787,9 +797,10 @@ export default function CompareApp({ initialScan = false }) {
             </div>
 
             <div aria-busy={catalogLoading}>
+              {previewFailed && !catalogLoading && <p role="status" className="mb-3 text-sm">部分价格暂时无法加载，打开商品可单独查价。<Button variant="link" onClick={() => setCatalogRetry(n => n + 1)}>重新加载</Button></p>}
               {catalogError && <div className="mb-5 rounded-xl border border-destructive/25 bg-destructive/5 px-4 py-4 text-sm" role="alert"><p className="font-semibold">商品目录暂时无法加载</p><p className="mt-1 text-muted-foreground">请重试；如果仍未恢复，也可以直接在上方搜索商品或输入 JAN 码。</p><div className="mt-3 flex flex-wrap gap-2"><Button variant="outline" onClick={() => setCatalogRetry((value) => value + 1)} disabled={catalogLoading}><RotateCcw />重新加载</Button><Button variant="ghost" onClick={() => document.getElementById("product-search")?.focus()}>开始搜索</Button></div></div>}
               {catalogLoading && !catalog.length && <div className="grid gap-3 lg:grid-cols-2" aria-hidden="true">{[0, 1].map((item) => <div key={item} className="grid grid-cols-[88px_minmax(0,1fr)] gap-4 rounded-2xl border bg-card p-4 sm:grid-cols-[120px_minmax(0,1fr)] sm:gap-5 sm:p-5"><div className="aspect-square animate-pulse rounded-lg bg-muted" /><div className="space-y-4"><div className="h-3 w-20 animate-pulse rounded bg-muted" /><div className="h-6 w-3/4 animate-pulse rounded bg-muted" /><div className="h-16 animate-pulse rounded-xl bg-muted" /></div></div>)}</div>}
-              <div className="grid gap-3 lg:grid-cols-2">{filtered.map((product, index) => <ProductCard key={product.id} product={product} featured={index === 0} selected={selected.includes(product.id)} selectionFull={selected.length >= MAX_COMPARE} onToggle={toggleProduct} location={location} priceLoading={priceLoading[product.id]} priceChecked={priceChecked[product.id]} priceError={priceErrors[product.id]} />)}</div>
+              <div className="grid gap-3 lg:grid-cols-2">{filtered.map((product, index) => <ProductCard key={product.id} product={product} featured={index === 0} selected={selected.includes(product.id)} selectionFull={selected.length >= MAX_COMPARE} onToggle={toggleProduct} location={location} priceLoading={priceStatus[product.id]?.loading} priceChecked={priceStatus[product.id]?.checked} priceError={priceStatus[product.id]?.error} />)}</div>
               {!catalogLoading && !catalogError && catalogHasMore && <div className="mt-8 grid justify-items-center gap-2">{nextPageError && <p role="alert" className="text-sm text-destructive">{nextPageError}</p>}<Button variant="outline" size="lg" onClick={loadMoreProducts} disabled={catalogLoadingMore}>{catalogLoadingMore && <LoaderCircle className="animate-spin" />}{catalogLoadingMore ? "正在加载" : nextPageError ? "重试加载更多" : "加载更多商品"}</Button></div>}
               {!catalogLoading && !catalogError && !filtered.length && <div className="grid min-h-80 place-items-center rounded-2xl border border-dashed bg-muted/30 p-8 text-center"><div><Pill className="mx-auto size-8 text-muted-foreground" /><h3 className="mt-4 text-lg font-semibold">{catalogHasMore ? "已加载的商品中暂无匹配" : "没有符合条件的商品"}</h3><p className="mt-2 text-sm text-muted-foreground">{query.trim() ? <>没有找到“<span className="font-medium text-foreground">{query.trim()}</span>”，可以检查名称、品牌或 JAN 码。</> : "换品牌、分类或价格条件试试。"}</p><div className="mt-5 flex flex-wrap justify-center gap-2">{query.trim() && <Button variant="outline" onClick={() => { setQuery(""); document.getElementById("product-search")?.focus() }}>清除搜索</Button>}{activeFilters.length > 0 && <Button onClick={resetFilters}>清除全部筛选</Button>}</div></div></div>}
             </div>
@@ -798,7 +809,7 @@ export default function CompareApp({ initialScan = false }) {
       </main>
 
 
-      <CompareDialog open={compareOpen} onOpenChange={setCompareOpen} selectedProducts={selectedProducts} commercialOffers={commercialOffers} onCommercial={openCommercialOffer} onRemove={toggleProduct} onLoadPrices={loadPrices} priceLoading={priceLoading} priceChecked={priceChecked} priceErrors={priceErrors} session={session} onClear={() => setSelected([])} missingCount={selected.length - selectedProducts.length} />
+      <CompareDialog open={compareOpen} onOpenChange={setCompareOpen} selectedProducts={selectedProducts} commercialOffers={commercialOffers} onCommercial={openCommercialOffer} onRemove={toggleProduct} onLoadPrices={loadPrices} priceStatus={priceStatus} session={session} onClear={() => setSelected([])} missingCount={selected.length - selectedProducts.length} />
       {scannerLoaded && <Suspense fallback={<p role="status" className="fixed bottom-20 inset-x-4 text-center">正在打开扫码器…</p>}><ScannerDialog open={scanOpen} onOpenChange={setScanOpen} onFound={handleScannedProduct} session={session} isAdmin={isAdmin} /></Suspense>}
       <LoginDialog open={authOpen} onOpenChange={setAuthOpen} onSignedIn={handleSignedIn} />
     </div>

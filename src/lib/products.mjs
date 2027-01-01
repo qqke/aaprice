@@ -1,3 +1,4 @@
+import { tokyoDay } from "./tokyo-day.mjs"
 import { getCatalogCategory } from "./catalog-category.mjs"
 
 export const MAX_COMPARE = 12
@@ -374,7 +375,7 @@ export function getPriceFreshness(value, now = Date.now()) {
   if (!value) return { ageDays: null, label: "更新时间未知", stale: true }
   const sampledAt = new Date(value).getTime()
   if (!Number.isFinite(sampledAt)) return { ageDays: null, label: "更新时间未知", stale: true }
-  const ageDays = Math.max(0, Math.floor((Number(now) - sampledAt) / 86_400_000))
+  const ageDays = Math.max(0, tokyoDay(now) - tokyoDay(sampledAt))
   if (ageDays === 0) return { ageDays, label: "今日采集", stale: false }
   if (ageDays <= 30) return { ageDays, label: `${ageDays} 天前采集`, stale: false }
   return { ageDays, label: `超过 30 天`, stale: true }
