@@ -27,7 +27,7 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
   })
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
   const modules = ["shelf-nearby-prices.mjs", "shelf-price-regions.mjs", "tax-price.mjs",
-    "admin-shelf-scan.mjs", "barcode-scanner.mjs", "ean-decoder.mjs", "shelf-barcodes.mjs", "gtin.mjs", "logger.mjs"]
+    "admin-shelf-scan.mjs", "tokyo-day.mjs", "barcode-scanner.mjs", "ean-decoder.mjs", "shelf-barcodes.mjs", "gtin.mjs", "logger.mjs"]
   await page.route("**/*", route => {
     const path = new URL(route.request().url()).pathname.slice(1)
     if (!path) return route.fulfill({ contentType: "text/html", body: "<!doctype html>" })

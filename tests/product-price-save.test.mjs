@@ -4,6 +4,7 @@ import test from "node:test"
 
 // Execute the actual component handler with isolated API/state bindings, not a copy of its logic.
 const source = readFileSync(new URL("../src/components/ProductApp.jsx", import.meta.url), "utf8")
+const historyHandler = source.slice(source.indexOf("  const loadHistory = async"), source.indexOf("\n  useEffect(", source.indexOf("  const loadHistory = async")))
 const handler = source.slice(source.indexOf("  const savePrice = async"), source.indexOf("\n  if (loading) return"))
 function setup(overrides = {}) {
   const calls = { private: 0, public: 0, telemetry: 0, status: "", form: null }
@@ -11,12 +12,12 @@ function setup(overrides = {}) {
     priceSaveBusy: { current: false }, savedPersonalEntries: { current: new Set() },
     form: { store_id: "store", price_yen: "980", note: "", evidence_url: "", share_to_public: true },
     session: { user: { id: "test-user" } }, productId: "product",
-    setSavingPrice() {}, setStatus(value) { calls.status = value }, setForm(value) { calls.form = value }, setLogs() {},
+    setSavingPrice() {}, setStatus(value) { calls.status = value }, setForm(value) { calls.form = value }, setLogs() {}, setMoreLogs() {}, setLoadingLogs() {},
     async savePersonalLog() { calls.private++ }, async submitStorePrice() { calls.public++ },
-    async recordTelemetryEvent() { calls.telemetry++ }, async fetchPersonalLogs() { return [] },
+    async recordTelemetryEvent() { calls.telemetry++ }, async fetchPersonalLogs(userId, options) { calls.history = { userId, ...options }; return [] },
     friendlyApiError(error) { return error.message }, ...overrides,
   }
-  const save = new Function(...Object.keys(context), `${handler}\nreturn savePrice`)(...Object.values(context))
+  const save = new Function(...Object.keys(context), `${historyHandler}\n${handler}\nreturn savePrice`)(...Object.values(context))
   return { calls, context, save: () => save({ preventDefault() {} }) }
 }
 
@@ -25,6 +26,7 @@ test("unchecked public sharing reports only private success", async () => {
   state.context.form.share_to_public = false
   await state.save()
   assert.equal(state.calls.status, "个人价格记录已保存。")
+  assert.deepEqual(state.calls.history, { userId: "test-user", productId: "product", offset: 0, limit: 11 })
   assert.equal(state.calls.private, 1)
   assert.equal(state.calls.public, 0)
   assert.equal(state.calls.telemetry, 0)
