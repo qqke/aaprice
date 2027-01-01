@@ -40,7 +40,22 @@ export function prepareAmountLines(source) {
   const ink = new Uint8Array(padW * (h + 2))
   const stack = []
   const frame = { w, h, scale, gray, stride, integral, padW, ink, stack }
-  return options => groupAmountLines(frame, options)
+  const find = options => groupAmountLines(frame, options)
+  // Probe broad dark panels using the existing integral image. Narrow bars
+  // and individual strokes rarely fill a whole patch on ordinary labels.
+  find.darkPanel = () => {
+    const size = Math.max(16, Math.round(w / 24))
+    let patches = 0
+    for (let y = size; y <= h; y += size) {
+      for (let x = size; x <= w; x += size) {
+        const end = y * stride + x, top = end - size * stride
+        const sum = integral[end] - integral[end - size] - integral[top] + integral[top - size]
+        if (sum < 125 * size * size && ++patches >= 4) return true
+      }
+    }
+    return false
+  }
+  return find
 }
 
 // Only use a tilt supported by a full row of similarly sized digits.
@@ -58,7 +73,7 @@ function rowTilt(group, height) {
   return Math.atan(slope)
 }
 
-function groupAmountLines(frame, { paired = false, limit = 4, separate = false, deskew = false } = {}) {
+function groupAmountLines(frame, { paired = false, limit = 4, separate = false, deskew = false, inverted = false } = {}) {
   const { w, h, scale, gray, stride, integral, padW, ink, stack } = frame
   // The flood fill visits and clears every ink pixel before returning.
   // Blurred strokes connect well before the centre of each digit fades.
@@ -78,7 +93,10 @@ function groupAmountLines(frame, { paired = false, limit = 4, separate = false, 
       const left = x > radius ? x - radius : 0
       const right = x + radius + 1 < w ? x + radius + 1 : w
       const sum = integral[botOff + right] - integral[topOff + right] - integral[botOff + left] + integral[topOff + left]
-      if ((gray[grayOff + x] + offset) * (right - left) * dy < sum * threshold) ink[inkOff + x] = 1
+      const area = (right - left) * dy
+      const value = gray[grayOff + x]
+      if (inverted ? value > 155 && (value - 46) * area > sum :
+        (value + offset) * area < sum * threshold) ink[inkOff + x] = 1
     }
   }
 

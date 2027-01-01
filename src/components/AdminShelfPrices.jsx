@@ -142,6 +142,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const [recentIds, setRecentIds] = useState([])
   const [checking, setChecking] = useState({})
   const burst = useRef(null)
+  const observations = useRef(new WeakMap())
   const layouts = useRef(new Map())
   const [cursor, setCursor] = useState(0)
   const [liveJobs] = useState(() => createLivePriceQueue())
@@ -268,6 +269,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   const storeOptions = selectedStore && !stores.some(({ id }) => id === storeId) ? [selectedStore, ...stores] : stores
 
   function startStream() {
+    observations.current = new WeakMap()
     void getWorker().catch(() => {})
     locationAttempt.current++
     setLocating(false)
@@ -381,6 +383,8 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
       return { accepted: false, message: "暂存图片已满，请停扫复核后继续。" }
     const retry = existing
     const row = retry || next
+    const sessionReads = observations.current
+    const prior = sessionReads.get(retry?.candidates)
     if (retry) updateRow(row.id, { live: true, priceMessage: "" })
     else {
       appendScan(row)
@@ -431,7 +435,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
         }
         return { price, layout: evidence.layout, alternatives: evidence.alternatives }
       })
-      const result = await readBurst(immediate ? capture.stream() : frames, readFrame, previous)
+      const result = await readBurst(immediate ? capture.stream() : frames, readFrame, previous, prior)
       capture.finish()
       if (!active.current) return
       const { readings, ...decision } = result
@@ -441,6 +445,10 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
           decision.price = ""
           decision.priceMessage = "补拍与上次读数不一致，请确认含税价"
         }
+      }
+      if (!decision.price && decision.candidates.length === 1) {
+        const pair = readings.find(r => r.layout === "paired" && r.price === decision.candidates[0])
+        if (pair || prior) sessionReads.set(decision.candidates, pair || prior)
       }
       if (decision.price) settled = true
       else await prepared

@@ -75,20 +75,28 @@ export function sharpness(source, barcode) {
   return score / pixels.length
 }
 
-export async function readBurst(frames, read, previous) {
+// Only an explicit tax pair from another exposure can confirm a short rescan.
+// The caller scopes the prior observation to this camera session and draft row.
+export async function readBurst(frames, read, previous, prior) {
   const readings = []
   const seen = new Set()
   for await (const frame of frames) {
     if (seen.has(frame.time)) continue
     seen.add(frame.time)
-    try { readings.push(await read(frame)) }
+    try { readings.push({ ...await read(frame), time: frame.time }) }
     catch { readings.push({ price: "" }) }
     const decision = decidePrice(readings, previous)
     // Never wait on or enqueue another OCR job once a conflict requires review.
     if (decision.price || decision.candidates.length > 1) break
     if (readings.length >= 3 && !decision.candidates.length) break
   }
-  return { ...decidePrice(readings, previous), readings }
+  const decision = decidePrice(readings, previous)
+  if (!decision.price && decision.candidates.length === 1 && prior?.layout === "paired") {
+    const match = readings.find(r => r.layout === "paired" && r.price === prior.price &&
+      r.time > prior.time && r.time - prior.time <= 5)
+    if (match) return { ...decidePrice([...readings, prior], previous), readings }
+  }
+  return { ...decision, readings }
 }
 
 // Read JAN only inside the guide, but keep context from the same

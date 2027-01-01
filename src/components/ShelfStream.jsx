@@ -154,8 +154,8 @@ export default function ShelfStream({ renderReview, recent, review, checking, on
                     setMessage("请点下方条码核对含税价，或继续扫下一件。")
                     duplicate = true
                   } else if (!retryAfter) {
-                    retryAfter = performance.now() + 400
-                    setMessage("请稳住价签，正在补读含税价。")
+                    retryAfter = performance.now() + (row.candidates?.length === 1 ? 120 : 300)
+                    setMessage("请保持条码和价格同时入框，正在补读。")
                   } else if (performance.now() >= retryAfter) {
                     const result = callbacks.current.onCapture(code, source, barcode, frameTime)
                     if (result.accepted) { retries++; retryAfter = 0; duplicate = Boolean(result.duplicate) }

@@ -61,11 +61,23 @@ export function matchNearbyPrices(pairs, readings, evidence) {
 export async function readNearbyPrices(worker, canvas, barcode, guide, evidence) {
   const lines = prepareAmountLines(canvas)
   const first = await readPairs(worker, canvas, barcode, guide, lines, true, evidence)
-  // Only a miss warrants another attempt. Conflicting prices always go to review.
-  if (first.price !== "") return first.price
-  const second = await readPairs(worker, canvas, barcode, guide, lines, false, evidence)
-  if (second.price !== "" || !first.pair || !second.pair) return second.price
-  return recoverPricePair(first.pair, second.pair)
+  if (first.price === null) return null
+  let normal = first.price
+  if (!normal) {
+    const second = await readPairs(worker, canvas, barcode, guide, lines, false, evidence)
+    if (second.price === null) return null
+    normal = second.price || (first.pair && second.pair && recoverPricePair(first.pair, second.pair)) || ""
+  }
+  if (!lines.darkPanel?.()) return normal
+  // A promotional panel can sit beside a regular offer. Check both polarities
+  // independently so unrelated numbers cannot form a tax pair.
+  const reversed = await readPairs(worker, canvas, barcode, guide, lines, true, evidence, true)
+  if (reversed.price === null) return null
+  if (normal && reversed.price && normal !== reversed.price) {
+    if (evidence) evidence.alternatives = [normal, reversed.price]
+    return null
+  }
+  return normal || reversed.price
 }
 
 // One unambiguous pair in both passes of THIS frame. Both crops must
@@ -134,10 +146,10 @@ function sharpenJoined(data, width, slot, index) {
   }
 }
 
-async function readPairs(worker, canvas, barcode, guide, findLines, separate, evidence) {
+async function readPairs(worker, canvas, barcode, guide, findLines, separate, evidence, inverted = false) {
   // The context outside the guide can contain larger numbers on adjacent tags.
   // Apply the shortlist limit only to lines actually inside the guide.
-  const lines = findLines({ limit: Infinity, separate, deskew: true })
+  const lines = findLines({ limit: Infinity, separate, deskew: true, inverted })
     .filter(line => !guide || (line.x >= guide.x * canvas.width && line.y >= guide.y * canvas.height &&
       line.x + line.width <= (guide.x + guide.width) * canvas.width &&
       line.y + line.height <= (guide.y + guide.height) * canvas.height))
@@ -181,7 +193,7 @@ async function readPairs(worker, canvas, barcode, guide, findLines, separate, ev
   sheet.height = slot * candidates.length
   try {
     const context = sheet.getContext("2d", { alpha: false, willReadFrequently: true })
-    context.fillStyle = "white"
+    context.fillStyle = inverted ? "black" : "white"
     context.fillRect(0, 0, sheet.width, sheet.height)
     crops.forEach((line, index) => {
       const scale = Math.min(4, size / line.height)
@@ -209,7 +221,7 @@ async function readPairs(worker, canvas, barcode, guide, findLines, separate, ev
       const rgba = pixels.data
       for (let i = 0; i < rgba.length; i += 4) {
         const gray = (rgba[i] + 2 * rgba[i + 1] + rgba[i + 2]) / 4
-        rgba[i] = rgba[i + 1] = rgba[i + 2] = (gray - 140) * 2 + 128
+        rgba[i] = rgba[i + 1] = rgba[i + 2] = ((inverted ? 255 - gray : gray) - 140) * 2 + 128
       }
     } else {
       reduceGlare(pixels, sheet.width, slot)

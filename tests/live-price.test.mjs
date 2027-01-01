@@ -263,3 +263,20 @@ test("a timer callback cannot decode the same media timestamp twice", () => {
   assert.equal(tracker.fresh(undefined), true)
   assert.equal(tracker.fresh(undefined), true)
 })
+
+test("two brief views of the same price pair can corroborate each other", async () => {
+  const read = () => ({ price: "1078", layout: "paired" })
+  const first = await readBurst([{ time: 12 }], read)
+  assert.equal(first.price, "")
+  const [prior] = first.readings
+  const retry = (time, fn = read, previous) => readBurst([{ time }], fn, previous, prior)
+  assert.equal((await retry(12.8)).price, "1078")
+  for (const time of [12, 11, 18, undefined]) assert.equal((await retry(time)).price, "")
+  assert.equal((await retry(13, () => ({ price: "1078" }))).price, "")
+  assert.equal((await retry(13, () => ({ ...read(), price: "1079" }))).price, "")
+  assert.equal((await retry(13, read, 400)).price, "")
+  const conflict = await readBurst([{ time: 13 }, { time: 14 }],
+    frame => frame.time === 13 ? read() : paired, undefined, prior)
+  assert.equal(conflict.price, "")
+  assert.deepEqual(conflict.candidates, ["1078", "1408"])
+})

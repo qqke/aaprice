@@ -130,18 +130,42 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
         calls = 0
       }
     }
+    ctx.save()
+    for (const color of ["#202530", "#b71924"]) {
+      for (const [net, gross] of [["980","1078"],["1280","1408"],["598","657"],["3200","3456"],["880","968"],["2480","2678"],["980","1088"],["598","711"]]) {
+        for (const y of [164,436]) {
+          ctx.fillStyle = "white"
+          ctx.fillRect(0,0,800,640)
+          ctx.fillStyle = color
+          ctx.fillRect(260,y-64,280,160)
+          ctx.textAlign = "center"
+          ctx.font = "bold 54px Arial, sans-serif"
+          ctx.fillStyle = "white"
+          ctx.fillText(net,400,y)
+          ctx.fillText(gross,400,y+68)
+          const price = await readNearbyPrices(reader,canvas,anchor)
+          results.push({ mode: color, net, gross, price, calls, expected: ["1088","711"].includes(gross) ? "" : gross })
+          calls = 0
+        }
+      }
+    }
+    ctx.restore()
     // Two complete offers for one JAN. Neither size nor placement implies membership.
     for (const flip of [false, true]) {
-      for (const small of [false, true]) {
+      for (const small of [false, true, "reversed"]) {
         ctx.fillStyle = "white"
         ctx.fillRect(0, 0, canvas.width, canvas.height)
         const offers = [["980", "1078"], ["3200", "3456"]]
         if (flip) offers.reverse()
         offers.forEach(([net, gross], i) => {
-          const size = small && i ? 38 : 54
+          const size = small === true && i ? 38 : 54
           ctx.font = "bold " + size + "px Arial, sans-serif"
           ctx.fillStyle = i ? "#992222" : "#222"
           const y = i ? 436 : 164
+          if (small === "reversed" && i) {
+            ctx.fillRect(260, y - 64, 280, 160)
+            ctx.fillStyle = "white"
+          }
           ctx.fillText(net, 305, y)
           ctx.fillText(gross, 305, y + Math.round(1.25 * size))
         })
@@ -201,7 +225,7 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
     const calls = group.reduce((sum, r) => sum + r.calls, 0)
     t.diagnostic("OCR fixture " + mode + " correct " + hits.length + "/" + valid.length +
       " calls " + calls + " misses " + valid.filter(r => !r.price).map(r => r.side[0] + r.net + "(" + r.calls + ")").join(","))
-    const minimum = { clear: 8, tilt: 11, glare: 11, motion: 8, combined: 11, small: 4, rotatedJAN: 4 }
+    const minimum = { "#202530": 10, "#b71924": 10, clear: 8, tilt: 11, glare: 11, motion: 8, combined: 11, small: 4, rotatedJAN: 4 }
     assert.ok(hits.length >= minimum[mode], JSON.stringify(group))
   }
   assert.deepEqual(results.filter(r => r.price && r.price !== r.expected), [])
