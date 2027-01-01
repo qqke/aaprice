@@ -42,6 +42,23 @@ try {
   await refreshed
   await list.getByText(/已查价\s*1\/1/).waitFor()
   await list.getByRole("button", { name: "关闭", exact: true }).click()
+  const second = page.locator("#catalog article").nth(1)
+  if (await second.count()) {
+    await second.getByRole("button", { name: /^加入比价 / }).click()
+    await page.locator("nav #view-compare").click()
+    await list.locator(".comparison article").first().waitFor()
+    for (const width of [320, 390, 1280]) {
+      await page.setViewportSize({ width, height: 800 })
+      const cards = list.locator(".comparison article")
+      assert.equal(await cards.count(), 2)
+      const [a, b] = await Promise.all([cards.first().boundingBox(), cards.last().boundingBox()])
+      assert.ok(width < 768 ? b.y >= a.y + a.height - 1 : b.x >= a.x + a.width - 1, "comparison layout must follow viewport")
+      if (width < 768) assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "mobile comparison overflows")
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await list.getByRole("button", { name: /^移除 / }).last().click()
+    await list.getByRole("button", { name: "关闭", exact: true }).click()
+  }
   await product.getByRole("button", { name: /^移出比价 / }).click()
   await page.locator("#view-compare").waitFor({ state: "detached" })
 

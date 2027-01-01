@@ -184,11 +184,20 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     if (identityChanged) index.current = null
     if (!durable.current && !draftTimer.current) draftTimer.current = setTimeout(persistDraft, 1000)
   }
+  function positionOf(key) {
+    if (!index.current) {
+      index.current = new Map()
+      rows.current.forEach((row, i) => {
+        const id = quoteKey(row)
+        if (id && !index.current.has(id)) index.current.set(id, i)
+      })
+    }
+    return index.current.get(key)
+  }
   function appendScan(row) {
-    if (!index.current) index.current = new Set(rows.current.map(quoteKey))
     const key = quoteKey(row)
-    if (key && index.current.has(key)) return false
-    if (key) index.current.add(key)
+    if (key && positionOf(key) !== undefined) return false
+    if (key) index.current.set(key, rows.current.length)
     setPage(Math.floor(rows.current.length / shelfPageSize))
     changeRows(items => [...items, row], false)
     return true
@@ -363,8 +372,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     }
     const next = { ...newRow(selectedStore, code), live: true }
     const key = quoteKey(next)
-    const existing = key && (!index.current || index.current.has(key))
-      ? rows.current.find(item => quoteKey(item) === key) : null
+    const existing = key && rows.current[positionOf(key)]
     function remember(id) {
       setRecentIds(ids => ids[0] === id ? ids : [id, ...ids.filter(other => other !== id)].slice(0, 10))
     }
@@ -399,7 +407,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
     const direct = liveJobs.streamWhenFree(capture)
     setBusy("scan")
     const matches = item => needsLivePrice(item, row)
-    const eligible = () => active.current && rows.current.some(matches)
+    const eligible = () => active.current && matches(rows.current[positionOf(key)])
     // The active job owns its canvases until OCR finishes. Compress only
     // the review photo in parallel, never decode it back for this job.
     let settled = false
@@ -687,16 +695,18 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   }
 
   const recording = streaming && visible
-  const { reviews, filled, processing } = useMemo(() => {
+  const { reviews, filled, processing, recent } = useMemo(() => {
+    const latest = new Map(recentIds.map(id => [id, null]))
     const reviews = []
     let filled = 0, processing = 0
     for (const row of queue) {
+      if (latest.has(row.id)) latest.set(row.id, row)
       if (row.price) filled++
       else if (!row.attempted && row.priceMessage) reviews.push(row)
       else if (row.live && !row.priceEdited && !row.priceMessage) processing++
     }
-    return { reviews, filled, processing }
-  }, [queue])
+    return { reviews, filled, processing, recent: [...latest.values()].filter(Boolean) }
+  }, [queue, recentIds])
   const review = reviews.length ? reviews[cursor % reviews.length] : null
   const canCapture = Boolean(selectedStore) && !busy && !recording
   function editPrice(id, value, member) {
@@ -709,7 +719,6 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
 
   if (restoring) return <p role="status">正在恢复本机草稿…</p>
   if (recording) {
-    const recent = recentIds.map(id => queue.findLast(row => row.id === id)).filter(Boolean)
     return <section data-capture="" aria-label="连续录价">
       <header className="flex min-w-0 items-center justify-between gap-2 px-1 py-1 text-sm">
         <span className="flex min-w-0 items-center gap-2"><Store className="size-4 shrink-0 text-teal-200" /><span className="truncate">{selectedStore?.name}</span></span>

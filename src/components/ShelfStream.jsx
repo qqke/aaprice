@@ -209,7 +209,7 @@ export default function ShelfStream({ renderReview, recent, review, checking, on
     </div>
     <section aria-label="本轮最近扫描" className="min-w-0 shrink-0">
       <ol ref={list} aria-live="polite" aria-relevant="additions text" className="capture-history">
-        {!recent.length && <li className="grid h-full place-items-center text-sm text-white/70">扫到条码后，在这里查看含税价</li>}
+        {!recent.length && <li className="grid h-full place-items-center text-sm text-white/70">扫到后点条码可核对含税价</li>}
         {recent.map((row, i) => {
           const candidate = row.priceMessage ? row.candidates?.length === 1 && row.candidates[0]
             : checking[row.id]
@@ -227,13 +227,11 @@ export default function ShelfStream({ renderReview, recent, review, checking, on
           </li>
         })}
       </ol>
-      <div className="capture-summary flex items-center justify-between gap-1 px-1 text-xs text-white/70">
-        {review ? <button type="button" className="capture-review" onClick={() => openReview(review)}>
-          去核对 · 尾号 {review.code.slice(-4)} ›
-        </button> : <span>含税价 · 点条码复核</span>}
-      </div>
     </section>
-    <p role="status" aria-live="polite">{paused ? "采集已暂停" : message}</p>
+    <div className="capture-feedback">
+      <p role="status">{paused ? "采集已暂停" : message}</p>
+      {review && <button type="button" onClick={() => openReview(review)}>去核对 · {review.code.slice(-4)} ›</button>}
+    </div>
     <div className="capture-controls">
       <button type="button" aria-pressed={wide} onClick={() => setWide(value => !value)}>{wide ? "缩小框" : "放大框"}</button>
       <button type="button" onClick={() => { pause.current = !paused; setPaused(!paused) }}>{paused ? "继续" : "暂停"}</button>

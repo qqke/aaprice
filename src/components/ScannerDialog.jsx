@@ -1,4 +1,5 @@
 import { GlassAction } from "@/components/ui/button"
+import useStoreSearch from "@/components/useStoreSearch"
 import SaveNotice from "@/components/SaveNotice"
 import { barcodeForms } from "@/lib/gtin.mjs"
 import {
@@ -26,7 +27,6 @@ import {
   friendlyApiError,
   getSession,
   mapProductRow,
-  searchStores,
   adminUpsertPrice,
   submitProductSubmission,
   supabaseConfigured,
@@ -58,7 +58,8 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
   const [saveMode, setSaveMode] = useState("manual")
   const [pendingProduct, setPendingProduct] = useState(null)
   const [storeQuery, setStoreQuery] = useState("")
-  const [scanStores, setScanStores] = useState([])
+  const storeSearch = useStoreSearch(storeQuery, { enabled: open && session && enableOcr, physicalOnly: true })
+  const scanStores = storeSearch.rows
   const [scanStore, setScanStore] = useState(null)
   const ocrWorkerRef = useRef(null)
   const [manualCode, setManualCode] = useState("")
@@ -138,14 +139,11 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
     }
   }
 
-  useEffect(() => {
-    if (!open || !session || !enableOcr) return
-    let active = true
-    const timer = setTimeout(() => {
-      searchStores(storeQuery, 30, 0, { physicalOnly: true }).then((rows) => { if (active) setScanStores(rows) }).catch((error) => { if (active) setStatus(friendlyApiError(error)) })
-    }, 250)
-    return () => { active = false; clearTimeout(timer) }
-  }, [open, session, storeQuery, enableOcr])
+  function clearPending() {
+    pendingProductRef.current = null
+    setPendingProduct(null)
+    setRecognizedPrice("")
+  }
 
   const saveScan = async (product, price) => {
     if (!session || saveBusyRef.current) return
@@ -159,9 +157,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
         throw new Error("数据库回执与输入不一致，请重试。")
       }
       if (!openRef.current || epoch !== scanEpochRef.current) return
-      pendingProductRef.current = null
-      setPendingProduct(null)
-      setRecognizedPrice("")
+      clearPending()
       setNotice({ text: `价格已保存 · ¥${price}`, detail: product.name })
       setStatus(`已入库：${product.name} · ¥${price}。移开当前条码后继续扫描。`)
     } catch (error) { if (openRef.current && epoch === scanEpochRef.current) setStatus(friendlyApiError(error)) }
@@ -177,9 +173,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
     if (!open) {
       setNotice(null)
       initialLookupRef.current = false
-      pendingProductRef.current = null
-      setPendingProduct(null)
-      setRecognizedPrice("")
+      clearPending()
       setDraft(null)
       imageRequestRef.current++
       setReadingImage(false)
@@ -219,10 +213,8 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
     setLookingUp(true)
     setManualCode(barcode)
     setManualError("")
-    setRecognizedPrice("")
+    clearPending()
     setDraft(null)
-    setPendingProduct(null)
-    pendingProductRef.current = null
     setStatus(`正在查询 ${barcode}…`)
     try {
       const [priceRead, productRead] = await Promise.allSettled([
@@ -319,9 +311,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
   const startCamera = async () => {
     if (streamRef.current || cameraStartingRef.current || lookingUp || submitting || readingImage) return
     const epoch = ++scanEpochRef.current
-    pendingProductRef.current = null
-    setPendingProduct(null)
-    setRecognizedPrice("")
+    clearPending()
     if (!navigator.mediaDevices?.getUserMedia) {
       setStatus(window.isSecureContext ? "当前浏览器不支持相机，请手动输入条码或选择相册。" : "相机需要安全连接（HTTPS），请手动输入条码或选择相册。")
       return
@@ -434,9 +424,7 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
     const request = ++imageRequestRef.current
     setReadingImage(true)
     setDraft(null)
-    pendingProductRef.current = null
-    setPendingProduct(null)
-    setRecognizedPrice("")
+    clearPending()
     setStatus("正在识别图片中的条码…")
     try {
       const result = await scanBarcodeImage(file)
@@ -465,6 +453,9 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
     if (missingCode && !draft) missingResultRef.current?.focus()
   }, [missingCode, draft])
 
+  const busy = lookingUp || submitting || readingImage
+  const showCamera = !manualOpen && !missingCode && !draft
+  const chooseStore = !busy && (!scanning || Boolean(pendingProduct))
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="scanner-dialog" showCloseButton={false} onCloseAutoFocus={(event) => { event.preventDefault(); document.getElementById("product-search")?.focus() }}>
@@ -472,26 +463,27 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
         <DialogHeader className="scanner-header">
           <DialogClose asChild><GlassAction type="button" className="scanner-close" aria-label="关闭扫码"><X /></GlassAction></DialogClose>
           <DialogTitle className="text-lg font-medium">{draft ? "补录商品" : missingCode ? "查询结果" : manualOpen ? "手动输入" : "扫一扫"}</DialogTitle>
-          {isAdmin && !draft && !missingCode && !manualOpen && !lookingUp && !submitting && !readingImage && !pendingProduct
+          {isAdmin && showCamera && !busy && !pendingProduct
             ? <a href={appPath("/admin/#shelf")} className="inline-flex min-h-11 items-center whitespace-nowrap text-sm font-semibold text-primary">连续录价</a>
             : <span className="w-11" aria-hidden="true" />}
           <DialogDescription className="sr-only">扫描商品条形码，或从相册选择图片识别商品。管理员还可扫描价签入库。</DialogDescription>
         </DialogHeader>
         {session && !enableOcr && !draft && !missingCode && <label className="scanner-preference"><input type="checkbox" checked={priceFirst} onChange={(event) => { setPriceFirst(event.target.checked); saveScanPriceFirst(event.target.checked) }} /><span>扫码后优先输入价格</span></label>}
-        {!manualOpen && !missingCode && !draft && isAdmin && <label className="scanner-mode">扫描方式<select aria-label="扫描方式" value={scanMode} disabled={cameraStarting || lookingUp || submitting || readingImage || Boolean(pendingProduct)} onChange={(event) => {
+        {showCamera && !pendingProduct && isAdmin && <label className="scanner-mode">扫描方式<select aria-label="扫描方式" value={scanMode} disabled={cameraStarting || busy} onChange={(event) => {
           if (scanning) stopCamera()
           setScanMode(event.target.value)
           setRecognizedPrice("")
           setStatus(event.target.value === "shelf" ? "选好门店后，点击启动相机。" : "")
           if (scanning && event.target.value === "barcode") requestAnimationFrame(() => { if (openRef.current) void startCameraRef.current?.() })
         }}><option value="barcode">条形码直接扫码</option><option value="shelf">价签扫描入库</option></select></label>}
-        {!manualOpen && !missingCode && !draft && enableOcr && session && <div className="scanner-details space-y-3">
-          <label className="block text-sm font-medium">入库方式<select aria-label="入库方式" className="mt-2 w-full rounded-lg border bg-background p-2" value={saveMode} disabled={scanning || lookingUp || submitting} onChange={(event) => setSaveMode(event.target.value)}><option value="manual">手动确认后保存</option><option value="auto">自动入库（明确含税价时）</option></select></label>
-          <Input aria-label="搜索扫描入库门店" placeholder="搜索当前门店" value={storeQuery} disabled={scanning || lookingUp || submitting} onChange={(event) => setStoreQuery(event.target.value)} />
-          <select aria-label="扫描入库门店" className="w-full rounded-lg border bg-background p-2" value={scanStore?.id || ""} disabled={scanning || lookingUp || submitting} onChange={(event) => setScanStore(scanStores.find((store) => String(store.id) === event.target.value) || null)}><option value="">请选择当前门店</option>{scanStore && !scanStores.some((store) => store.id === scanStore.id) && <option value={scanStore.id}>{scanStore.name}</option>}{scanStores.map((store) => <option key={store.id} value={store.id}>{store.name} · {store.city || store.address}</option>)}</select>
-          <p className="text-xs text-muted-foreground">保存到我的价格记录。自动入库需先选门店；多价或模糊结果需手动确认。</p>
+        {(showCamera || pendingProduct) && enableOcr && session && <div className="scanner-details space-y-3">
+          {!pendingProduct && <label className="block text-sm font-medium">入库方式<select aria-label="入库方式" className="mt-2 w-full rounded-lg border bg-background p-2" value={saveMode} disabled={scanning || lookingUp || submitting} onChange={(event) => setSaveMode(event.target.value)}><option value="manual">手动确认后保存</option><option value="auto">自动入库（明确含税价时）</option></select></label>}
+          <Input aria-label="搜索扫描入库门店" placeholder="搜索当前门店" value={storeQuery} disabled={!chooseStore} onChange={(event) => setStoreQuery(event.target.value)} />
+          <select aria-label="扫描入库门店" className="w-full rounded-lg border bg-background p-2" value={scanStore?.id || ""} disabled={!chooseStore} onChange={(event) => setScanStore(scanStores.find((store) => String(store.id) === event.target.value) || null)}><option value="">请选择当前门店</option>{scanStore && !scanStores.some((store) => store.id === scanStore.id) && <option value={scanStore.id}>{scanStore.name}</option>}{scanStores.map((store) => <option key={store.id} value={store.id}>{store.name} · {store.city || store.address}</option>)}</select>
+          {storeSearch.error && <button type="button" className="min-h-11" onClick={storeSearch.retry}>门店加载失败，点此重试</button>}
+          <p className="text-xs text-muted-foreground">{storeSearch.busy ? "正在查找门店…" : scanStore ? "保存后将更新该门店的公开报价。" : "请选择门店，保存后将更新公开报价。"}</p>}
         </div>}
-        {!manualOpen && !missingCode && !draft && (cameraAvailable || readingImage || lookingUp) && <div ref={stageRef} className={`scanner-stage${enableOcr ? " scanner-shelf" : ""}`}>
+        {showCamera && (cameraAvailable || readingImage || lookingUp) && <div ref={stageRef} hidden={Boolean(pendingProduct)} className={`scanner-stage${enableOcr ? " scanner-shelf" : ""}`}>
           <video ref={videoRef} muted playsInline className="absolute inset-0 h-full w-full object-cover" aria-label="条码扫描相机预览" />
           <canvas ref={canvasRef} className="hidden" aria-hidden="true" />
           <div ref={viewfinderRef} className="scanner-viewfinder" aria-hidden="true"><span /><span /><span /><span />{scanning && <div className="scanner-line" />}</div>
@@ -500,22 +492,22 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
           {cameraAvailable && <p className="scanner-hint">{enableOcr ? "对准价签条码，同时拍入上方价格" : "将商品条形码放入框内，即可自动扫描"}</p>}
         </div>}
         {status && <p className="scanner-status" role="status" aria-live="polite">{status}</p>}
-        {!manualOpen && !missingCode && !draft && <div className="scanner-actions">
-          <GlassAction type="button" className={cameraAvailable ? undefined : "bg-primary text-primary-foreground"} onClick={() => { stopCamera(); setStatus(""); setManualOpen(true) }} disabled={lookingUp || submitting || readingImage}><Keyboard /><span>手动输入</span></GlassAction>
-          {scanning && <GlassAction type="button" onClick={stopCamera} aria-label="暂停扫描" disabled={lookingUp || submitting || readingImage}><ScanLine /><span>暂停</span></GlassAction>}
+        {showCamera && !pendingProduct && <div className="scanner-actions">
+          <GlassAction type="button" className={cameraAvailable ? undefined : "bg-primary text-primary-foreground"} onClick={() => { stopCamera(); setStatus(""); setManualOpen(true) }} disabled={busy}><Keyboard /><span>手动输入</span></GlassAction>
+          {scanning && <GlassAction type="button" onClick={stopCamera} aria-label="暂停扫描" disabled={busy}><ScanLine /><span>暂停</span></GlassAction>}
           {torchAvailable && <GlassAction type="button" onClick={toggleTorch} aria-label={torchOn ? "关闭手电筒" : "开启手电筒"} aria-pressed={torchOn}><Flashlight /><span>{torchOn ? "关闭补光" : "补光"}</span></GlassAction>}
-          <GlassAction type="button" onClick={() => { stopCamera(); imageInputRef.current?.click() }} disabled={lookingUp || submitting || readingImage}><ImagePlus /><span>相册</span></GlassAction>
+          <GlassAction type="button" onClick={() => { stopCamera(); imageInputRef.current?.click() }} disabled={busy}><ImagePlus /><span>相册</span></GlassAction>
         </div>}
-        <input ref={imageInputRef} type="file" accept="image/*" className="hidden" aria-label="选择条码图片" onChange={selectImage} disabled={lookingUp || submitting || readingImage} />
-        {manualOpen && !missingCode && !draft && <form className="scanner-panel" onSubmit={(event) => { event.preventDefault(); lookup(manualCode) }}>
+        <input ref={imageInputRef} type="file" accept="image/*" className="hidden" aria-label="选择条码图片" onChange={selectImage} disabled={busy} />
+        {manualOpen && !pendingProduct && !missingCode && !draft && <form className="scanner-panel" onSubmit={(event) => { event.preventDefault(); lookup(manualCode) }}>
           <label htmlFor="manual-jan" className="block text-lg font-medium">输入商品条码</label>
           <p id="manual-jan-help" className="mt-2 text-sm text-muted-foreground">输入包装条码下方的 8 位或 12–14 位数字。</p>
-          <div className="relative mt-5"><Input ref={manualInputRef} id="manual-jan" className="pr-12 text-base" value={manualCode} onChange={(event) => { setManualCode(event.target.value); setManualError("") }} inputMode="numeric" autoComplete="off" enterKeyHint="search" aria-invalid={Boolean(manualError)} aria-describedby={`manual-jan-help${manualError ? " manual-jan-error" : ""}`} placeholder="例如 4901234567894" disabled={lookingUp || submitting || readingImage} />
-            {manualCode && <GlassAction type="button" className="scanner-clear" aria-label="清空条码" disabled={lookingUp || submitting || readingImage} onClick={() => { setManualCode(""); setManualError(""); manualInputRef.current?.focus() }}><X className="size-5" /></GlassAction>}
+          <div className="relative mt-5"><Input ref={manualInputRef} id="manual-jan" className="pr-12 text-base" value={manualCode} onChange={(event) => { setManualCode(event.target.value); setManualError("") }} inputMode="numeric" autoComplete="off" enterKeyHint="search" aria-invalid={Boolean(manualError)} aria-describedby={`manual-jan-help${manualError ? " manual-jan-error" : ""}`} placeholder="例如 4901234567894" disabled={busy} />
+            {manualCode && <GlassAction type="button" className="scanner-clear" aria-label="清空条码" disabled={busy} onClick={() => { setManualCode(""); setManualError(""); manualInputRef.current?.focus() }}><X className="size-5" /></GlassAction>}
           </div>
           {manualError && <p id="manual-jan-error" className="mt-2 text-sm text-amber-300" role="alert">{manualError}</p>}
-          <GlassButton type="submit" material="tinted" size="lg" pull={false} className="mt-4 w-full bg-primary text-primary-foreground" disabled={lookingUp || submitting || readingImage}>{lookingUp && <LoaderCircle className="animate-spin" />}{lookingUp ? "查询中" : "查询商品"}</GlassButton>
-          <Button type="button" variant="ghost" className="mt-3 w-full" disabled={lookingUp || submitting || readingImage} onClick={returnToCamera}><ScanLine />返回扫码</Button>
+          <GlassButton type="submit" material="tinted" size="lg" pull={false} className="mt-4 w-full bg-primary text-primary-foreground" disabled={busy}>{lookingUp && <LoaderCircle className="animate-spin" />}{lookingUp ? "查询中" : "查询商品"}</GlassButton>
+          <Button type="button" variant="ghost" className="mt-3 w-full" disabled={busy} onClick={returnToCamera}><ScanLine />返回扫码</Button>
         </form>}
         {missingCode && !draft && <div ref={missingResultRef} tabIndex={-1} className="scanner-panel scanner-result outline-none">
           <Search className="mb-5 size-9 text-muted-foreground" />
@@ -529,13 +521,13 @@ export default function ScannerDialog({ open, onOpenChange, onFound, session, is
           <p className="mt-2 text-xs leading-relaxed text-muted-foreground">选择补录后，会用此条码查询公开商品资料，帮助预填。</p>
           </div>
         </div>}
-        {recognizedPrice && <p className="px-5 text-sm text-emerald-400" role="status">已识别价格：¥{Number(recognizedPrice).toLocaleString("ja-JP")}（请确认含税价）</p>}
+        {recognizedPrice && !pendingProduct && <p className="px-5 text-sm text-emerald-400" role="status">已识别价格：¥{Number(recognizedPrice).toLocaleString("ja-JP")}（请确认含税价）</p>}
         {pendingProduct && <form className="scanner-details space-y-3" onSubmit={(event) => { event.preventDefault(); void saveScan(pendingProduct, recognizedPrice) }}>
           <p className="font-medium">{pendingProduct.name}</p>
           <p className="text-xs text-muted-foreground">JAN {pendingProduct.barcode}</p>
-          <label className="block text-sm font-medium">含税价格（日元）<Input className="mt-2" type="number" min="1" max="100000" step="1" required value={recognizedPrice} disabled={submitting} onChange={(event) => setRecognizedPrice(event.target.value)} /></label>
-          <Button type="submit" disabled={submitting || !scanStore}>{submitting ? "保存中…" : "保存入库"}</Button>
-          <Button type="button" variant="outline" disabled={submitting || lookingUp} onClick={() => { pendingProductRef.current = null; setPendingProduct(null); setRecognizedPrice(""); setStatus("已跳过，移开当前条码后继续扫描。") }}>跳过此商品</Button>
+          <label className="block text-sm font-medium">含税价格（日元）<Input className="mt-2" inputMode="numeric" enterKeyHint="done" type="number" min="1" max="100000" step="1" required value={recognizedPrice} disabled={submitting} onChange={(event) => setRecognizedPrice(event.target.value)} /></label>
+          <Button className="w-full" type="submit" disabled={submitting || !scanStore}>{submitting ? "保存中…" : "保存入库"}</Button>
+          <Button type="button" variant="outline" disabled={submitting || lookingUp} onClick={() => { clearPending(); setStatus("已跳过，移开当前条码后继续扫描。") }}>跳过此商品</Button>
           <Button type="button" variant="outline" disabled={submitting} onClick={() => onFound(pendingProduct, recognizedPrice)}>查看商品</Button>
         </form>}
         {draft && <form className="scanner-details space-y-3" onSubmit={submitMissing}>
