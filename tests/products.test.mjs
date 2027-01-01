@@ -167,6 +167,7 @@ test("labels price freshness without hiding stale quotes", () => {
   assert.deepEqual(getPriceFreshness("2026-08-11T12:00:00Z", now), { ageDays: 7, label: "7 天前采集", stale: false })
   assert.equal(getPriceFreshness("2026-07-01T12:00:00Z", now).stale, true)
   assert.equal(getPriceFreshness(null, now).label, "更新时间未知")
+  assert.equal(getPriceFreshness("2026-12-31T14:59:59Z", Date.parse("2026-12-31T15:00:00Z")).ageDays, 1)
 })
 
 test("summarizes only priced shopping-list items and sanitizes saved ids", () => {

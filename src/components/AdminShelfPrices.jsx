@@ -12,6 +12,7 @@ import ShelfStream from "@/components/ShelfStream"
 import ShelfSaveReceipt from "@/components/ShelfSaveReceipt"
 import { adminUpsertPrice, fetchProductByBarcode, fetchShelfProducts, fetchStoresByIds, findAdminPriceSnapshot, friendlyApiError, searchStores } from "@/lib/aprice-api.mjs"
 import useStoreSearch from "@/components/useStoreSearch"
+import { tokyoDay } from "@/lib/tokyo-day.mjs"
 import { isOnlineStore } from "@/lib/products.mjs"
 import { readLocation, requestLocation } from "@/lib/location.mjs"
 import { loadScanImage } from "@/lib/barcode-scanner.mjs"
@@ -103,8 +104,14 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
   }, [userId])
   const [diskError, setDiskError] = useState("")
   function saveLocal() {
-    disk.current?.save(rows.current).then(() => { if (!draft.warning) storeShelfDraft(userId, []) }).catch(() => {
+    const snapshot = rows.current
+    disk.current?.save(snapshot).then(() => {
+      if (snapshot !== rows.current) return
+      durable.current = true
+      if (!draft.warning) storeShelfDraft(userId, [])
+    }).catch(() => {
       durable.current = false
+      persistDraft()
       if (active.current) setDiskError("本机存储失败，请勿刷新，联网后及时保存。")
     })
   }
@@ -787,6 +794,7 @@ export default function AdminShelfPrices({ userId, loadedStores, visible, onSave
                   enterKeyHint="next" onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && productCode(row.code)) focusRow(first + index, "price") }}
                   onChange={(event) => updateRow(row.id, { code: event.target.value, preview: undefined, candidates: [], previous: undefined, priceMessage: "", ...(row.candidates && { price: "" }), product: null, lookupMessage: "", error: "" })}
                   onBlur={() => { if (!row.product && !row.attempted && productCode(row.code)) void identify(row.id, row.code) }} />
+                {tokyoDay(row.collectedAt) !== tokyoDay(Date.now()) && <span className="block text-xs font-medium text-amber-800">采集日 {new Date(row.collectedAt).toLocaleDateString("ja-JP", { timeZone: "Asia/Tokyo" })}</span>}
                 <span className="mt-1 block break-words text-xs text-muted-foreground">{row.product?.name || row.lookupMessage || (!productCode(row.code) ? "请补扫或输入商品条码" : "")}</span>
               </td>
               <td className="px-1 pt-3 sm:px-2">

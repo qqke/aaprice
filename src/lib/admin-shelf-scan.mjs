@@ -1,3 +1,4 @@
+import { tokyoDay } from "./tokyo-day.mjs"
 import { rotateScanImage } from "./barcode-scanner.mjs"
 import { decodeEanFromCanvas } from "./ean-decoder.mjs"
 import { findPhotoBarcodes } from "./shelf-barcodes.mjs"
@@ -26,7 +27,7 @@ export function productCode(value) {
 
 export function shelfQuoteKey(row) {
   const gtin = catalogGtin(productCode(row?.code))
-  return gtin && row?.store?.id ? `${gtin}\0${row.store.id}\0${row.member ? 1 : 0}` : ""
+  return gtin && row?.store?.id ? `${gtin}\0${row.store.id}\0${row.member ? 1 : 0}\0${tokyoDay(row.collectedAt ?? Date.now())}` : ""
 }
 
 export function preferredShelfPrice(text, { requireTaxEvidence = false } = {}) {
@@ -309,7 +310,7 @@ export function shelfBatchState(rows, busy, streaming) {
     if (!code) return { phase: "invalid-code", line, hint: `请补扫或修正第 ${line} 行的商品条码。` }
     if (!validShelfPrice(row.price)) return { phase: "invalid-price", line, hint: `请在第 ${line} 行填写 1–100,000 的整数含税价格。` }
     const key = shelfQuoteKey(row)
-    if (seen.has(key)) return { phase: "duplicate", line, hint: `第 ${line} 行与前面的条目重复，请核对门店、条码和会员价类型。` }
+    if (seen.has(key)) return { phase: "duplicate", line, hint: `第 ${line} 行与前面的条目重复，请核对门店、采集日期、条码和会员价类型。` }
     seen.add(key)
   }
   return { phase: "ready", hint: "" }
