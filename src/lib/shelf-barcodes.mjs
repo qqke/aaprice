@@ -84,3 +84,20 @@ export function shelfLabelLimits(boxes, anchor, width) {
   }
   return [left / width, right / width]
 }
+
+// A live frame includes extra pixels outside the JAN guide. Only split a
+// single clearly aligned shelf. Stacked or overlapping tags remain ambiguous.
+export function liveLabelGuide(guide, boxes, anchor, width) {
+  if (!guide || !anchor || boxes.length < 2) return
+  let left = guide.x, right = guide.x + guide.width
+  for (const box of boxes) {
+    if (box === anchor) continue
+    const span = Math.min(anchor.right - anchor.left, box.right - box.left)
+    if (span < 48 || Math.abs(box.top + box.bottom - anchor.top - anchor.bottom) > span * .45) return
+    if (box.right < anchor.left) left = Math.max(left, (box.right + anchor.left) / (2 * width))
+    else if (box.left > anchor.right) right = Math.min(right, (anchor.right + box.left) / (2 * width))
+    else return
+  }
+  if (left * width > anchor.left + 2 || right * width < anchor.right - 2) return
+  return { ...guide, x: left, width: right - left }
+}

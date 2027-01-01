@@ -1,4 +1,4 @@
-import { findPhotoBarcodes, shelfLabelLimits } from "./shelf-barcodes.mjs"
+import { findPhotoBarcodes, liveLabelGuide, shelfLabelLimits } from "./shelf-barcodes.mjs"
 import { readLabelPair, readAdjacentShelfPrice, readBlackShelfPrice, readPriceAboveBarcode, readSideBySideShelfPrice, readStackedShelfPrice } from "./shelf-stacked-price.mjs"
 import { preferredShelfPrice } from "./admin-shelf-scan.mjs"
 import { readNearbyPrices } from "./shelf-nearby-prices.mjs"
@@ -76,10 +76,11 @@ async function readPrice(worker, canvas, { priceOnly = false, barcode, evidence,
       y: (box.top+box.bottom)/(2*canvas.height) }
     const [left, right] = shelfLabelLimits(boxes, box, canvas.width)
     const anchorPrice = detected || barcode
-    // Keep multi-label photos on the bounded per-JAN path. Only search
-    // the extra directions inside the visible guide and once per frame.
-    if (boxes.length <= 1 && anchorPrice && !checkedNearby) {
-      const nearby = await readNearbyPrices(worker, canvas, anchorPrice, barcode?.guide, evidence)
+    const visible = boxes.length > 1
+      ? liveLabelGuide(barcode?.guide, boxes, anchor, canvas.width)
+      : barcode?.guide
+    if ((boxes.length <= 1 || visible) && anchorPrice && !checkedNearby) {
+      const nearby = await readNearbyPrices(worker, canvas, anchorPrice, visible, evidence)
       if (nearby === null) return ""
       if (nearby) {
         if (evidence) evidence.layout = "paired"

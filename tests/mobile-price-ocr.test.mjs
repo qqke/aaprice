@@ -26,7 +26,8 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
     tessedit_char_whitelist: "0123456789,. ",
   })
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
-  const modules = ["shelf-nearby-prices.mjs", "shelf-price-regions.mjs", "tax-price.mjs",
+  const modules = ["admin-shelf-ocr.mjs", "shelf-stacked-price.mjs", "paths.mjs",
+    "shelf-nearby-prices.mjs", "shelf-price-regions.mjs", "tax-price.mjs",
     "admin-shelf-scan.mjs", "tokyo-day.mjs", "barcode-scanner.mjs", "ean-decoder.mjs", "shelf-barcodes.mjs", "gtin.mjs", "logger.mjs"]
   await page.route("**/*", route => {
     const path = new URL(route.request().url()).pathname.slice(1)
@@ -175,6 +176,29 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
         calls = 0
       }
     }
+    // Two adjacent shelf labels. The target price is below its JAN and
+    // the other offer is a valid tax pair that must not affect the answer.
+    const { recognizeShelfPrice } = await import("/admin-shelf-ocr.mjs")
+    const photoBoxes = [40, 440].map(left => ({ left, right: left + 320, top: 280, bottom: 360 }))
+    ctx.save()
+    ctx.textAlign = "center"
+    ctx.font = "bold 54px Arial, sans-serif"
+    ctx.fillStyle = "white"
+    ctx.fillRect(0, 0, 800, 640)
+    ctx.fillStyle = "#222"
+    for (const [x, net, gross] of [[200, "980", "1078"], [600, "3200", "3456"]]) {
+      ctx.fillText(net, x, 455)
+      ctx.fillText(gross, x, 523)
+    }
+    for (const [i, box] of photoBoxes.entries()) {
+      const barcode = { x: box.left / 800, width: .4, y: .5, guide: { x: .02, y: .1, width: .96, height: .8 } }
+      const evidence = {}
+      const price = await recognizeShelfPrice(reader, canvas, { barcode, photoBoxes, evidence })
+      if (evidence.layout !== "paired") throw Error("Expected a localized tax pair on each shelf label")
+      results.push({ mode: "neighbours", price, calls, expected: i ? "3456" : "1078" })
+      calls = 0
+    }
+    ctx.restore()
     // Read a real JAN before deskewing the matching price. A second offer
     // outside the guide must never enter the rotated exposure.
     const { createShelfReader, makeShelfPriceImage } = await import("/admin-shelf-scan.mjs")
@@ -225,7 +249,7 @@ test("read tax-inclusive shelf prices from rendered digit pairs", {
     const calls = group.reduce((sum, r) => sum + r.calls, 0)
     t.diagnostic("OCR fixture " + mode + " correct " + hits.length + "/" + valid.length +
       " calls " + calls + " misses " + valid.filter(r => !r.price).map(r => r.side[0] + r.net + "(" + r.calls + ")").join(","))
-    const minimum = { "#202530": 10, "#b71924": 10, clear: 8, tilt: 11, glare: 11, motion: 8, combined: 11, small: 4, rotatedJAN: 4 }
+    const minimum = { neighbours: 2, "#202530": 10, "#b71924": 10, clear: 8, tilt: 11, glare: 11, motion: 8, combined: 11, small: 4, rotatedJAN: 4 }
     assert.ok(hits.length >= minimum[mode], JSON.stringify(group))
   }
   assert.deepEqual(results.filter(r => r.price && r.price !== r.expected), [])

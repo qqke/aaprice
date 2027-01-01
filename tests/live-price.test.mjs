@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { captureBounds, createLiveBurst, createShelfTracker, decidePrice, locateInPhoto, packBurst, readBurst, readSnapshot, sharpness } from "../src/lib/live-price.mjs"
 
 import { createLivePriceQueue } from "../src/lib/shelf-live-queue.mjs"
-import { shelfLabelLimits } from "../src/lib/shelf-barcodes.mjs"
+import { liveLabelGuide, shelfLabelLimits } from "../src/lib/shelf-barcodes.mjs"
 
 const paired = { price: "1408", layout: "above" }
 test("one frame or unpaired numbers cannot approve a price", async () => {
@@ -279,4 +279,21 @@ test("two brief views of the same price pair can corroborate each other", async 
     frame => frame.time === 13 ? read() : paired, undefined, prior)
   assert.equal(conflict.price, "")
   assert.deepEqual(conflict.candidates, ["1078", "1408"])
+})
+
+test("live price region stays in the guide and excludes adjacent JANs on both sides", () => {
+  const middle = { left: 300, right: 500, top: 100, bottom: 160 }
+  const left = { ...middle, left: 20, right: 220 }
+  const right = { ...middle, left: 600, right: 840 }
+  const boxes = [left, middle, right]
+  const guide = { x: .1, y: .15, width: .8, height: .7 }
+  const bounded = liveLabelGuide(guide, boxes, middle, 1000)
+  assert.equal(bounded.x, .26)
+  assert.equal(bounded.x + bounded.width, .55)
+  assert.equal(bounded.y, guide.y)
+  assert.equal(bounded.height, guide.height)
+  assert.equal(liveLabelGuide(undefined, boxes, middle, 1000), undefined)
+  for (const other of [{ ...left, right: 310 }, { ...left, top: 205, bottom: 265 }]) {
+    assert.equal(liveLabelGuide(guide, [middle, other], middle, 1000), undefined)
+  }
 })
